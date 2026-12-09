@@ -25,7 +25,7 @@ from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError
 from .store import Store
 
 CANARY_ALERTS = {"disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
-CANARY_MIN_CLASSES = 23
+CANARY_MIN_CLASSES = 25
 
 
 def today():

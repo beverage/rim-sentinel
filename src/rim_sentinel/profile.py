@@ -16,9 +16,14 @@ process call that gains a shell string moves from review to alert.
 import re
 from pathlib import PurePosixPath
 
-# The rule set keys come from (key_of here and the scanner's classes). Profiles made under
-# different rule sets do not compare cleanly; change this when either changes.
-RULES = "2026-12-09"
+# The rule set keys come from (key_of here and the scanner's classes); change this when either
+# changes. A profile records the rule set it was made under, and one without a record was made
+# under FIRST_RULES.
+RULES = "2026-12-09b"
+FIRST_RULES = "2026-12-09"
+# Key classes and the rule set that introduced them. A profile made before a class existed
+# could not hold its keys, so they are not counted as gained against it.
+SINCE = {"network-upload": "2026-12-09b", "file-upload": "2026-12-09b"}
 RANK = {"note": 0, "review": 1, "alert": 2}
 FILE_CLASSES = {"disguised-binary", "native-binary", "script-file", "archive", "backup-binary"}
 SUFFIX = re.compile(r" \((?:shell command in the same method|referenced, no call found)\)$")
@@ -64,13 +69,24 @@ def build(findings, asm):
         t = f["Tier"]
         if RANK[t] > RANK.get(keys.get(k), -1):
             keys[k] = t
-    return {"keys": keys, "asm": sorted(asm)}
+    return {"keys": keys, "asm": sorted(asm), "rules": RULES}
+
+
+def rules_of(prof):
+    return prof.get("rules") or FIRST_RULES
+
+
+def unseen_by(key, rules):
+    """Whether a profile made under rules could not have held key."""
+    return SINCE.get(key.split("|", 1)[0], "") > rules
 
 
 def diff(prev, cur):
     """What cur gained over prev. With no prev this is a baseline: only alerts count."""
     pk = prev["keys"] if prev else {}
-    gained = {k: t for k, t in cur["keys"].items() if RANK[t] > RANK.get(pk.get(k), -1)}
+    prules = rules_of(prev) if prev else RULES
+    gained = {k: t for k, t in cur["keys"].items()
+              if RANK[t] > RANK.get(pk.get(k), -1) and not unseen_by(k, prules)}
     out = {
         "baseline": prev is None,
         "alert": sorted(k for k, t in gained.items() if t == "alert"),

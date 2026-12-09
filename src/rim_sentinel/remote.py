@@ -82,7 +82,8 @@ def previous_from_remote(r):
                                      "dependencies", "load_after", "load_before", "url", "about_parse")}
     return {
         "hcontent": r["hcontent"],
-        "profile": {"keys": r.get("capabilities") or {}, "asm": r.get("assemblies") or []},
+        "profile": {"keys": r.get("capabilities") or {}, "asm": r.get("assemblies") or [],
+                    "rules": r.get("rules") or profile.FIRST_RULES},
         "code_digest": r.get("code_digest"),
         "about": about if r.get("about_parse") else None,
         "about_sha1": r.get("about_sha1"),
@@ -112,7 +113,7 @@ def version_payload(v):
         "about_sha1": meta.get("about_sha1"), "about_parse": about.get("about_parse"),
         "files": meta.get("files"), "code_files": meta.get("code"), "code_digest": meta.get("code_digest"),
         "capabilities": prof.get("keys") or {}, "assemblies": prof.get("asm") or [],
-        "scan": v["status"], "rules": profile.RULES, "scanned_at": iso(v["done"]),
+        "scan": v["status"], "rules": profile.rules_of(prof), "scanned_at": iso(v["done"]),
     }
 
 

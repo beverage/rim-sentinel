@@ -32,13 +32,18 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    method body. Nothing is loaded or run.
 6. **Compare.** Findings become coarse keys such as `network|System.Net.Http.HttpClient`,
    `native|P/Invoke kernel32` or `url|example.com`, so an ordinary update reads as no change.
+   Because network keys are by type, calls that send data out (a request body, an upload, a
+   socket send, a mail) also get `network-upload|<type>`, and a method that both reads local
+   files and sends data gets `file-upload|<type>`. A mod that only downloaded with `HttpClient`
+   and starts posting with it is then a gain. A key class added by a later rule set is not
+   counted as gained against a version scanned before it existed.
    A version raises:
    - an **alert** for an alert-tier key it gained, or holds on first sight: a shell command next
      to a process call, a webhook URL, browser or Discord token paths, Windows DPAPI, an
      executable named as an image or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, process, native code,
-     loading assemblies from bytes, registry, and the rest of the 23 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 25 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
    An item seen for the first time is a baseline: only its alerts count.
@@ -49,7 +54,7 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
 
 Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
 flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
-a fake ELF and a PowerShell script. The run stops with an alert unless the canary trips all 23
+a fake ELF and a PowerShell script. The run stops with an alert unless the canary trips all 25
 alert and review classes.
 
 ## Why updates are compared, not judged alone
@@ -61,6 +66,10 @@ protection. 23 carried only loose files such as build scripts. The other 45 had 
 a library doing what mods do: usage counters, log uploaders, multiplayer networking, mod loaders,
 "open folder" buttons, native calls in performance mods. A mod that has always talked to GitHub
 is not news. A texture pack whose update starts calling `HttpClient` is.
+
+Sending data is rarer than using the network. Of the 26 installed mods with network code, 14
+send data out, and 2 read local files and send them from one method: a profiler uploading its
+report and a troubleshooting log publisher.
 
 Outside the canary, the alert tier held one of our own test builds and one library feature (the
 Lua interpreter MoonSharp's `os.execute`). That is quiet enough to act on every alert.

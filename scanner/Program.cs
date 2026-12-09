@@ -338,18 +338,25 @@ static class AssemblyScan
             string context = Context(strings);
             // Joined, so Process.Start("cmd.exe", "/c ...") reads as one command line.
             bool shell = Rules.Shell.IsMatch(string.Join(" ", strings));
+            string send = null;   // the first call in this method that sends data out
+            bool reads = false;   // whether this method also reads local files
             foreach (var h in calls)
             {
                 var target = Resolve(md, sig, h, out var refHandle);
                 if (target == null) continue;
                 calledRefs.Add(refHandle);
-                foreach (var (tier, cls) in Rules.Call(target.Value.type, target.Value.member, target.Value.first))
+                var (type, member, first) = target.Value;
+                var what = $"{Rules.StripGeneric(type)}::{member}";
+                foreach (var (tier, cls) in Rules.Call(type, member, first))
                 {
-                    var what = $"{Rules.StripGeneric(target.Value.type)}::{target.Value.member}";
                     if (cls == "process" && shell) Add("alert", cls, what + " (shell command in the same method)", where, context);
                     else Add(tier, cls, what, where, context);
                 }
+                if (send == null && Rules.Sends(type, member)) send = what;
+                if (Rules.ReadsLocalFiles(type, member, first)) reads = true;
             }
+            // Like the shell check: a file read and a send in one method reads as one upload.
+            if (send != null && reads) Add("review", "file-upload", send + " (reads local files in the same method)", where, context);
         }
         if (undecodable > 0) Add("review", "obfuscation", $"IL that does not decode in {undecodable} methods", null, null);
 
@@ -511,6 +518,7 @@ static class Rules
             else yield return ("note", "steam");
         }
         else if (!t.StartsWith("RimWorld.") && !t.StartsWith("Verse.") && NetName.IsMatch(last)) yield return ("review", "network");
+        if (Sends(type, member)) yield return ("review", "network-upload");
 
         if (t == "System.Diagnostics.Process")
             yield return member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetProcessById" or "set_StartInfo"
@@ -549,6 +557,42 @@ static class Rules
             yield return ("note", "env-paths");
         if ((t == "System.IO.File" || t == "System.IO.Directory") && member == "Delete") yield return ("note", "file-delete");
         if (t == "UnityEngine.Application" && member == "OpenURL") yield return ("note", "open-url");
+    }
+
+    // Calls that send data out: a request body, an upload, a socket send, a mail. Network keys
+    // are by type, so without this a mod that downloads with HttpClient and starts posting
+    // with it reads as no change. A Stream write on a socket's stream is a call on Stream,
+    // indistinguishable from a file write, so TcpClient sends are not seen here.
+    public static bool Sends(string type, string member)
+    {
+        var t = StripGeneric(type);
+        if (t.StartsWith("System.Net.Http.") && t.EndsWith("Content") && member == ".ctor") return true;
+        if (t == "System.Net.Http.HttpClient" && member is "PostAsync" or "PutAsync" or "PatchAsync") return true;
+        if (t == "System.Net.Http.HttpRequestMessage" && member == "set_Content") return true;
+        if (t == "System.Net.WebClient" && (member.StartsWith("Upload") || member.StartsWith("OpenWrite"))) return true;
+        if (t is "System.Net.WebRequest" or "System.Net.HttpWebRequest" or "System.Net.FtpWebRequest" && member.Contains("GetRequestStream")) return true;
+        if (t is "System.Net.Sockets.Socket" or "System.Net.Sockets.UdpClient" && (member.StartsWith("Send") || member.StartsWith("BeginSend"))) return true;
+        if (t.StartsWith("System.Net.WebSockets.") && member == "SendAsync") return true;
+        if (t == "System.Net.Mail.SmtpClient" && member.StartsWith("Send")) return true;
+        if (t == "UnityEngine.Networking.UnityWebRequest" && member is "Post" or "Put" or "set_uploadHandler") return true;
+        if (t is "UnityEngine.Networking.UploadHandlerRaw" or "UnityEngine.Networking.UploadHandlerFile" or "UnityEngine.WWWForm" && member == ".ctor") return true;
+        return false;
+    }
+
+    // Calls that read a local file or list a folder's files. Uploads that read the file
+    // themselves (UploadFile, UploadHandlerFile, SendFile) count too.
+    public static bool ReadsLocalFiles(string type, string member, string first)
+    {
+        var t = StripGeneric(type);
+        if (t == "System.IO.File" && (member.StartsWith("Read") || member is "OpenRead" or "Open" or "OpenText" or "OpenHandle")) return true;
+        if (t == "System.IO.FileInfo" && member is "OpenRead" or "Open" or "OpenText") return true;
+        if (t is "System.IO.FileStream" or "System.IO.StreamReader" && member == ".ctor" && first == "System.String") return true;
+        if (t is "System.IO.Directory" or "System.IO.DirectoryInfo" && (member.StartsWith("GetFile") || member.StartsWith("EnumerateFile"))) return true;
+        if (t == "System.IO.Compression.ZipFile" && member == "CreateFromDirectory") return true;
+        if (t == "System.Net.WebClient" && member.StartsWith("UploadFile")) return true;
+        if (t == "UnityEngine.Networking.UploadHandlerFile" && member == ".ctor") return true;
+        if (t == "System.Net.Sockets.Socket" && member.Contains("SendFile")) return true;
+        return false;
     }
 
     public static readonly Regex Shell = new(

@@ -66,6 +66,36 @@ def test_an_unchanged_capability_is_no_event():
     assert profile.events(profile.diff(a, b)) == []
 
 
+def test_upload_keys_are_by_type():
+    assert profile.key_of(f("review", "network-upload", "System.Net.Http.HttpClient::PostAsync")) == \
+        "network-upload|System.Net.Http.HttpClient"
+    assert profile.key_of(f("review", "file-upload",
+                            "System.Net.WebClient::UploadData (reads local files in the same method)")) == \
+        "file-upload|System.Net.WebClient"
+
+
+def test_a_network_mod_that_starts_uploading_is_a_gain():
+    prev = profile.build([f("review", "network", "System.Net.Http.HttpClient::GetAsync")], ["a.dll"])
+    cur = profile.build([f("review", "network", "System.Net.Http.HttpClient::PostAsync"),
+                         f("review", "network-upload", "System.Net.Http.HttpClient::PostAsync"),
+                         f("review", "file-upload", "System.Net.Http.HttpClient::PostAsync "
+                                                    "(reads local files in the same method)")], ["a.dll"])
+    d = profile.diff(prev, cur)
+    assert d["review"] == ["file-upload|System.Net.Http.HttpClient", "network-upload|System.Net.Http.HttpClient"]
+
+
+def test_upload_keys_do_not_count_against_a_profile_made_before_them():
+    # Stored before profiles recorded their rule set: it could not hold upload keys.
+    prev = {"keys": {"network|System.Net.Http.HttpClient": "review"}, "asm": ["a.dll"]}
+    cur = profile.build([f("review", "network", "System.Net.Http.HttpClient::PostAsync"),
+                         f("review", "network-upload", "System.Net.Http.HttpClient::PostAsync"),
+                         f("review", "process", "System.Diagnostics.Process::Start")], ["a.dll"])
+    assert cur["rules"] == profile.RULES
+    d = profile.diff(prev, cur)
+    assert d["review"] == ["process|System.Diagnostics.Process"]
+    assert profile.diff(cur, profile.build([], ["a.dll"]))["review"] == []
+
+
 def test_samples_name_method_strings_and_file():
     fs = [f("review", "network", "System.Net.WebClient::DownloadData", where="X::Y", context="http://a | b")]
     s = profile.samples(fs, ["network|System.Net.WebClient"])

