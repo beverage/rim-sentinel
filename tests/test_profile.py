@@ -1,0 +1,73 @@
+from rim_sentinel import profile
+
+
+def f(tier, cls, what, file="1.6/Assemblies/A.dll", where=None, context=None):
+    return {"Tier": tier, "Class": cls, "What": what, "File": file, "Where": where, "Context": context}
+
+
+def test_keys_are_coarse():
+    assert profile.key_of(f("review", "network", "System.Net.Http.HttpClient::SendAsync")) == \
+        "network|System.Net.Http.HttpClient"
+    assert profile.key_of(f("review", "native", "P/Invoke Kernel32.dll!VirtualAlloc")) == "native|P/Invoke kernel32"
+    assert profile.key_of(f("review", "load-file", "System.Reflection.Assembly::LoadFrom (referenced, no call found)")) \
+        == "load-file|System.Reflection.Assembly"
+    assert profile.key_of(f("note", "url", "Discord.GG")) == "url|discord.gg"
+    assert profile.key_of(f("review", "long-base64", "428 chars")) == "long-base64"
+    assert profile.key_of(f("review", "script-file", ".ps1 file", file="1.5/tools/Setup.ps1")) == \
+        "script-file|.ps1 file|setup.ps1"
+
+
+def test_notes_other_than_urls_are_left_out():
+    assert profile.key_of(f("note", "emit", "System.Reflection.Emit.OpCodes::Call")) is None
+    assert profile.key_of(f("note", "steam", "Steamworks.SteamUGC::GetItemState")) is None
+
+
+def test_highest_tier_wins():
+    p = profile.build([
+        f("review", "process", "System.Diagnostics.Process::Start"),
+        f("alert", "process", "System.Diagnostics.Process::Start (shell command in the same method)"),
+    ], [])
+    assert p["keys"] == {"process|System.Diagnostics.Process": "alert"}
+
+
+def test_version_folders_do_not_change_assembly_names():
+    assert profile.assemblies(["1.6/Assemblies/Foo.dll", "1.7/Assemblies/foo.dll", "About/About.xml"]) == ["foo.dll"]
+
+
+def test_baseline_reports_only_alerts():
+    cur = profile.build([f("review", "network", "System.Net.WebClient::DownloadString"),
+                         f("alert", "secrets", "System.Security.Cryptography.ProtectedData::Unprotect")], ["a.dll"])
+    d = profile.diff(None, cur)
+    assert d["baseline"] and d["alert"] == ["secrets|System.Security.Cryptography.ProtectedData"]
+    assert d["review"] == [] and not d["first_code"]
+
+
+def test_an_update_that_gains_network_and_a_host():
+    prev = profile.build([f("note", "url", "github.com")], ["a.dll"])
+    cur = profile.build([f("note", "url", "github.com"), f("note", "url", "evil.example"),
+                         f("review", "network", "System.Net.WebClient::DownloadData")], ["a.dll", "b.dll"])
+    d = profile.diff(prev, cur)
+    assert d["review"] == ["network|System.Net.WebClient"]
+    assert d["hosts"] == ["evil.example"]
+    assert d["new_asm"] == ["b.dll"] and not d["first_code"]
+    kinds = [k for k, _ in profile.events(d)]
+    assert kinds == ["gain", "new-host", "new-assembly"]
+
+
+def test_an_xml_mod_that_starts_shipping_a_dll():
+    d = profile.diff(profile.build([], []), profile.build([], ["payload.dll"]))
+    assert d["first_code"] and d["new_asm"] == []
+    assert [k for k, _ in profile.events(d)] == ["first-code"]
+
+
+def test_an_unchanged_capability_is_no_event():
+    a = profile.build([f("review", "network", "System.Net.Http.HttpClient::GetAsync")], ["a.dll"])
+    b = profile.build([f("review", "network", "System.Net.Http.HttpClient::PostAsync")], ["a.dll"])
+    assert profile.events(profile.diff(a, b)) == []
+
+
+def test_samples_name_method_strings_and_file():
+    fs = [f("review", "network", "System.Net.WebClient::DownloadData", where="X::Y", context="http://a | b")]
+    s = profile.samples(fs, ["network|System.Net.WebClient"])
+    assert s == {"network|System.Net.WebClient": [
+        "System.Net.WebClient::DownloadData @ X::Y | http://a | b (1.6/Assemblies/A.dll)"]}

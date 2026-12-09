@@ -1,0 +1,252 @@
+"""rim-sentinel: watch RimWorld's Workshop for updates that gain dangerous capabilities.
+
+    rim-sentinel run [--budget-min 25]   self-test, poll, scan the queue, read missing About.xml
+                                         files, send to Supabase, write today's digest
+    rim-sentinel poll [--since-hours 2]  queue every version uploaded since the checkpoint
+    rim-sentinel scan [--budget-min M] [--limit N]
+    rim-sentinel baseline --top N        queue the current version of the N most subscribed items
+    rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
+    rim-sentinel sync                    send finished versions to the mods schema in Supabase
+    rim-sentinel selftest                scan the canary mod; exit 3 unless it trips what it should
+    rim-sentinel report [--day YYYY-MM-DD]
+    rim-sentinel status
+"""
+
+import argparse
+import fcntl
+import json
+import sys
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from . import config, pipeline, remote, report, steam
+from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError
+from .store import Store
+
+CANARY_ALERTS = {"disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
+CANARY_MIN_CLASSES = 23
+
+
+def today():
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+@contextmanager
+def lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def say(cfg, msg):
+    print(pipeline.log(cfg, msg), flush=True)
+
+
+def need_tools(cfg, *paths):
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        raise SystemExit("missing: " + ", ".join(missing) + " (deploy/deploy.sh builds them into build/)")
+
+
+def selftest(cfg):
+    need_tools(cfg, cfg.modscan, cfg.canary)
+    scanner = ModScan(cfg.dotnet, cfg.modscan, cfg.known, cfg.data / "home")
+    out = cfg.data / "selftest"
+    try:
+        findings = scanner.scan(cfg.canary, out)
+    except ScanError as e:
+        return False, f"self-test: scanner failed: {e}"
+    alerts = {f["Class"] for f in findings if f["Tier"] == "alert"}
+    classes = {f["Class"] for f in findings if f["Tier"] in ("alert", "review")}
+    ok = CANARY_ALERTS <= alerts and len(classes) >= CANARY_MIN_CLASSES
+    return ok, (f"self-test {'passed' if ok else 'FAILED'}: canary tripped {len(classes)} alert and review classes"
+                + ("" if ok else f", alert classes missing: {sorted(CANARY_ALERTS - alerts)}"))
+
+
+def poll(cfg, store, since_hours=2.0, margin=3600, now=None):
+    if not cfg.api_key:
+        raise SystemExit("no Steam Web API key: set STEAM_API_KEY in ~/.config/rim-sentinel/env")
+    now = now or int(time.time())
+    cp = store.get("checkpoint")
+    since = int(cp) if cp else int(now - since_hours * 3600)
+    items, pages = steam.recent(cfg.api_key, since, margin)
+    newest, added, skipped = since, {"update": 0, "new": 0, "first-seen": 0}, 0
+    for it in items:
+        newest = max(newest, it["time_updated"])
+        if not steam.scannable(it):
+            skipped += 1
+            continue
+        if store.known(it["id"]):
+            why = "update"
+        elif it["time_created"] >= since - margin:
+            why = "new"
+        else:
+            why = "first-seen"
+        if store.enqueue(it, why, now):
+            added[why] += 1
+    store.put("checkpoint", newest)
+    return (f"poll: {pages} pages, {len(items)} items updated since {pipeline.utc(since - margin)}; queued "
+            f"{added['update']} updates, {added['new']} new items, {added['first-seen']} first seen; "
+            f"{skipped} not scannable")
+
+
+def connect(cfg):
+    """The mods schema in Supabase, or None (said once) when it is not configured or not reachable."""
+    if not (cfg.supabase_url and cfg.supabase_key):
+        say(cfg, "supabase: not configured (SUPABASE_URL, SUPABASE_SECRET_KEY); nothing sent")
+        return None
+    r = remote.Remote(cfg.supabase_url, cfg.supabase_key)
+    try:
+        r.check()
+    except remote.RemoteError as e:
+        say(cfg, f"supabase: {e}; finished versions wait for a later run")
+        return None
+    return r
+
+
+def fetcher_for(cfg):
+    need_tools(cfg, cfg.depotdownloader)
+    return DepotDownloader(cfg.dotnet, cfg.depotdownloader, cfg.data / "home", login_gap=cfg.login_gap)
+
+
+def scan(cfg, store, budget_s, limit=None, remote_db=None, fetcher=None):
+    need_tools(cfg, cfg.depotdownloader, cfg.modscan)
+    fetcher = fetcher or fetcher_for(cfg)
+    scanner = ModScan(cfg.dotnet, cfg.modscan, cfg.known, cfg.data / "home")
+    deadline, n = time.time() + budget_s, 0
+    while time.time() < deadline and (not limit or n < limit):
+        rows = store.queued(1, now=int(time.time()))
+        if not rows:
+            break
+        try:
+            say(cfg, pipeline.process(cfg, store, fetcher, scanner, rows[0], remote=remote_db))
+        except LoginRefused as e:
+            say(cfg, f"scan stopped: Steam refused the login ({e}); the queue waits for the next run")
+            return n, False
+        n += 1
+    return n, True
+
+
+def about(cfg, store, budget_s, limit=None, fetcher=None):
+    """Read About.xml for versions finished before it was read, most subscribed items first."""
+    fetcher = fetcher or fetcher_for(cfg)
+    deadline, n = time.time() + budget_s, 0
+    for row in store.missing_about(limit or 100000):
+        if time.time() >= deadline:
+            break
+        try:
+            say(cfg, pipeline.fill_about(cfg, store, fetcher, row))
+        except LoginRefused as e:
+            say(cfg, f"about stopped: Steam refused the login ({e})")
+            break
+        n += 1
+    return n
+
+
+def sync(cfg, store, remote_db):
+    if remote_db is None:
+        return
+    try:
+        n = remote.sync(store, remote_db, int(time.time()))
+        say(cfg, f"supabase: sent {n} versions")
+    except remote.RemoteError as e:
+        say(cfg, f"supabase: send stopped: {e}; {store.unsynced_count()} versions wait for a later run")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="rim-sentinel", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--budget-min", type=float, default=25)
+    p = sub.add_parser("poll")
+    p.add_argument("--since-hours", type=float, default=2)
+    s = sub.add_parser("scan")
+    s.add_argument("--budget-min", type=float, default=25)
+    s.add_argument("--limit", type=int)
+    b = sub.add_parser("baseline")
+    b.add_argument("--top", type=int, required=True)
+    a = sub.add_parser("about")
+    a.add_argument("--budget-min", type=float, default=25)
+    a.add_argument("--limit", type=int)
+    sub.add_parser("sync")
+    sub.add_parser("selftest")
+    rp = sub.add_parser("report")
+    rp.add_argument("--day", default=None)
+    sub.add_parser("status")
+    args = ap.parse_args(argv)
+
+    cfg = config.load()
+    cfg.data.mkdir(parents=True, exist_ok=True)
+
+    if args.cmd == "selftest":
+        ok, msg = selftest(cfg)
+        say(cfg, msg)
+        return 0 if ok else 3
+
+    with lock(cfg.data / "run.lock") as held:
+        if not held and args.cmd != "status" and args.cmd != "report":
+            print("another rim-sentinel command holds the lock; nothing done")
+            return 0
+        store = Store(cfg.db)
+        try:
+            if args.cmd == "run":
+                started = time.time()
+                ok, msg = selftest(cfg)
+                say(cfg, msg)
+                if not ok:
+                    pipeline.raise_alert(cfg, "selftest", "scanner", {
+                        "title": "the scanner's self-test failed", "subs": 0, "previous": None,
+                        "time_updated": int(time.time()), "keys": [], "samples": {}}, int(time.time()))
+                    return 3
+                say(cfg, poll(cfg, store))
+                remote_db = connect(cfg)
+                fetcher = fetcher_for(cfg)
+                left = args.budget_min * 60 - (time.time() - started)
+                n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
+                if drained and store.counts().get("queued", 0) == 0:
+                    about(cfg, store, args.budget_min * 60 - (time.time() - started), fetcher=fetcher)
+                sync(cfg, store, remote_db)
+                path = report.write(cfg, store, today())
+                say(cfg, f"run: scanned {n} versions in {time.time() - started:.0f} s; "
+                         f"queue {json.dumps(store.counts(), sort_keys=True)}; digest {path}")
+            elif args.cmd == "poll":
+                say(cfg, poll(cfg, store, args.since_hours))
+            elif args.cmd == "scan":
+                n, _ = scan(cfg, store, args.budget_min * 60, args.limit, remote_db=connect(cfg))
+                say(cfg, f"scan: {n} versions; queue {json.dumps(store.counts(), sort_keys=True)}")
+            elif args.cmd == "about":
+                n = about(cfg, store, args.budget_min * 60, args.limit)
+                say(cfg, f"about: read {n}; {len(store.missing_about(100000))} still to read")
+            elif args.cmd == "sync":
+                sync(cfg, store, connect(cfg))
+            elif args.cmd == "baseline":
+                if not cfg.api_key:
+                    raise SystemExit("no Steam Web API key")
+                now, added = int(time.time()), 0
+                for it in steam.top(cfg.api_key, args.top):
+                    if steam.scannable(it) and store.enqueue(it, "baseline", now):
+                        added += 1
+                say(cfg, f"baseline: queued {added} of the {args.top} most subscribed items")
+            elif args.cmd == "report":
+                print(report.write(cfg, store, args.day or today()))
+            elif args.cmd == "status":
+                cp = store.get("checkpoint")
+                print(f"data: {cfg.data}")
+                print(f"checkpoint: {pipeline.utc(int(cp)) if cp else 'none (first poll reads 2 hours back)'}")
+                print(f"versions: {json.dumps(store.counts(), sort_keys=True)}")
+                print(f"not yet in Supabase: {store.unsynced_count()}; "
+                      f"About.xml still to read: {len(store.missing_about(100000))}")
+                print(f"lock: {'free' if held else 'held by a running command'}")
+        finally:
+            store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

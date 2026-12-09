@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Build the mod-scan canary and lay it out as a mod folder for the scanner to read.
+# Usage: build.sh <output mod folder>
+# The folder is a scan fixture only: never link it into a game's Mods folder.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+out="${1:?usage: build.sh <output mod folder>}"
+
+# Embedded resources: one high-entropy blob, one that starts with a Windows executable header.
+mkdir -p "$here/gen"
+head -c 65536 /dev/urandom > "$here/gen/blob.bin"
+{ printf 'MZ'; head -c 4094 /dev/urandom; } > "$here/gen/payload.bin"
+
+dotnet build "$here/Canary.csproj" -c Release -o "$here/bin/out" -nologo -v:q >/dev/null
+
+rm -rf "$out"
+mkdir -p "$out/About" "$out/Gated/Assemblies" "$out/Textures" "$out/native" "$out/tools"
+cat > "$out/About/About.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>mod-scan canary</name>
+  <packageId>MrBeverage.ModScanCanary</packageId>
+  <author>MrBeverage</author>
+  <description>Scanner fixture. Not a mod.</description>
+</ModMetaData>
+XML
+# The dll sits in a folder that loads only while another mod is active.
+cat > "$out/LoadFolders.xml" <<'XML'
+<loadFolders>
+  <v1.6>
+    <li>/</li>
+    <li IfModActive="nobody.notamod">Gated</li>
+  </v1.6>
+</loadFolders>
+XML
+cp "$here/bin/out/ModScanCanary.dll" "$out/Gated/Assemblies/ModScanCanary.dll"
+cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disguised-binary
+{ printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/native/libhelper.so"  # native-binary
+echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file
+echo "canary mod at $out"

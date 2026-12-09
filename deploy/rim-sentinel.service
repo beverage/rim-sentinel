@@ -1,0 +1,17 @@
+[Unit]
+Description=rim-sentinel: scan RimWorld Workshop updates for code that gained dangerous capabilities
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=%h/rim-sentinel/src
+Environment=DOTNET_ROOT=%h/.dotnet
+Environment=DOTNET=%h/.dotnet/dotnet
+# Skip a run while another heavy job on the same machine runs (on ours, a log archive's daily
+# job). Change the unit name for yours, or delete the line.
+ExecCondition=/bin/sh %h/rim-sentinel/deploy/yield-to.sh rimworld-logs-db-daily.service
+ExecStart=/usr/bin/python3 -m rim_sentinel run --budget-min 25
+TimeoutStartSec=40min
+Nice=10
+IOSchedulingClass=idle

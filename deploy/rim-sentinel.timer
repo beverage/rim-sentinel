@@ -1,0 +1,10 @@
+[Unit]
+Description=rim-sentinel 5 minutes after each run ends
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Positive control for mod-scan: a class library that references every API the scanner
+       flags and does nothing. It is never loaded into a game; build.sh lays it out as a mod
+       folder for the scanner to read. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>ModScanCanary</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <KrafsRef>$(NuGetPackageRoot)krafs.rimworld.ref/1.6.4871/ref/net472/</KrafsRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(KrafsRef)UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(KrafsRef)UnityEngine.IMGUIModule.dll" Private="false" />
+    <Reference Include="com.rlabrecque.steamworks.net" HintPath="$(KrafsRef)com.rlabrecque.steamworks.net.dll" Private="false" />
+    <EmbeddedResource Include="gen/*.bin" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,116 @@
+"""The Workshop listing: which RimWorld items changed, and which version each is now.
+
+IPublishedFileService/QueryFiles with query_type 21 lists items by last update, newest first,
+but only roughly: an item can sit a few places out of order. So a poll reads back past its
+checkpoint by a margin and stops at the first page that is entirely older than that.
+
+A version is the item's hcontent_file, the id of its depot manifest. A new value is a new
+upload, whatever the item's title or change notes say.
+"""
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+APPID = 294100
+QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
+BY_LAST_UPDATE = 21
+BY_SUBSCRIPTIONS = 9
+
+
+class SteamError(Exception):
+    pass
+
+
+def http_get(url, timeout=30, tries=4):
+    """GET a JSON document. Errors name the failure, never the URL: it carries the key."""
+    last = None
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "rim-sentinel"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            last = f"HTTP {e.code}"
+            if e.code in (400, 401, 403, 404):
+                break
+        except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
+            last = type(e).__name__
+        time.sleep(min(30, 3 * 2**attempt))
+    raise SteamError(f"QueryFiles failed: {last}")
+
+
+def normalize(d):
+    return {
+        "id": str(d.get("publishedfileid") or ""),
+        "hcontent": str(d.get("hcontent_file") or "0"),
+        "title": d.get("title") or "",
+        "creator": str(d.get("creator") or ""),
+        "time_created": int(d.get("time_created") or 0),
+        "time_updated": int(d.get("time_updated") or 0),
+        "file_size": int(d.get("file_size") or 0),
+        "subs": int(d.get("subscriptions") or 0),
+        "file_type": int(d.get("file_type") or 0),
+        "banned": bool(d.get("banned")),
+        "consumer_appid": int(d.get("consumer_appid") or 0),
+    }
+
+
+def scannable(it):
+    """A community item with content: not a collection, not banned, not another game's."""
+    return (
+        bool(it["id"])
+        and it["file_type"] == 0
+        and it["hcontent"] not in ("", "0")
+        and not it["banned"]
+        and it["consumer_appid"] in (0, APPID)
+    )
+
+
+def query(key, query_type, cursor, per_page=100, get=http_get):
+    qs = urllib.parse.urlencode({
+        "key": key, "appid": APPID, "query_type": query_type, "numperpage": per_page,
+        "cursor": cursor, "return_metadata": "true",
+    })
+    resp = get(f"{QUERY}?{qs}").get("response", {})
+    items = [normalize(d) for d in resp.get("publishedfiledetails", []) if d.get("result", 1) == 1]
+    return items, resp.get("next_cursor"), resp.get("total")
+
+
+def recent(key, since, margin=3600, max_pages=60, get=http_get):
+    """Items updated at or after since - margin, one record per item (its newest)."""
+    floor = since - margin
+    out, cursor, pages = {}, "*", 0
+    while pages < max_pages:
+        items, nxt, _ = query(key, BY_LAST_UPDATE, cursor, get=get)
+        pages += 1
+        if not items:
+            break
+        for it in items:
+            if it["time_updated"] >= floor:
+                old = out.get(it["id"])
+                if old is None or it["time_updated"] >= old["time_updated"]:
+                    out[it["id"]] = it
+        if all(it["time_updated"] < floor for it in items):
+            break
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    return list(out.values()), pages
+
+
+def top(key, n, get=http_get):
+    """The n items with the most current subscribers."""
+    out, cursor = {}, "*"
+    while len(out) < n:
+        items, nxt, _ = query(key, BY_SUBSCRIPTIONS, cursor, per_page=min(100, n), get=get)
+        if not items:
+            break
+        for it in items:
+            out.setdefault(it["id"], it)
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    return list(out.values())[:n]

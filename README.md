@@ -1,0 +1,169 @@
+# rim-sentinel
+
+Watches RimWorld's Steam Workshop for mod updates whose code gains a dangerous capability.
+
+RimWorld mods ship .NET assemblies that run with the game's full permissions, and Steam installs
+every update for every subscriber within hours. When an author's account is taken over, the
+payload arrives as an ordinary update: that is how Downfall, a Slay the Spire mod, delivered an
+info-stealer through the Workshop in December 2023, and how fractureiser spread through
+CurseForge earlier that year. rim-sentinel reads each new version's code without running it,
+compares it with the same item's last version, and reports what the update added.
+
+It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
+
+## What a version goes through
+
+1. **Poll.** `IPublishedFileService/QueryFiles` lists items by last update. The order is only
+   rough, so each poll reads back an hour past its checkpoint. A version is the item's
+   `hcontent_file`, the id of its depot manifest: a new value is a new upload.
+2. **List.** [DepotDownloader](https://github.com/SteamRE/DepotDownloader) fetches the version's
+   file list (path, size, SHA-1) with an anonymous Steam login, without the content.
+3. **Read About.xml**, when it differs from the last version's: packageId, name, author,
+   supported game versions, dependencies.
+4. **Fetch the code only.** Images, sound, fonts, text, source files, archives and build folders
+   (`.git`, `obj`, `.vs`, `.idea`, `node_modules`) are skipped. If every remaining file matches
+   the last version's by SHA-1, nothing is downloaded and the last result carries over; an
+   update that only changes art costs one login and no download. Otherwise the code files are
+   fetched, assemblies first, up to 400 MB.
+5. **Scan.** `scanner/` (mod-scan) reads every assembly's type and member references, P/Invoke
+   imports, string literals and resources with System.Reflection.Metadata, and decodes every
+   method body. Nothing is loaded or run.
+6. **Compare.** Findings become coarse keys such as `network|System.Net.Http.HttpClient`,
+   `native|P/Invoke kernel32` or `url|example.com`, so an ordinary update reads as no change.
+   A version raises:
+   - an **alert** for an alert-tier key it gained, or holds on first sight: a shell command next
+     to a process call, a webhook URL, browser or Discord token paths, Windows DPAPI, an
+     executable named as an image or text file;
+   - **first-code** when the last version shipped no .dll or .exe and this one does;
+   - **gain** for review-tier keys the last version lacked (network, process, native code,
+     loading assemblies from bytes, registry, and the rest of the 23 alert and review classes);
+   - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
+
+   An item seen for the first time is a baseline: only its alerts count.
+7. **Report.** Alerts are written to `alerts/` and handed to `ALERT_CMD` when one is set. Each
+   run rewrites the day's digest in `reports/`.
+8. **Store.** Each finished version is sent to a `mods` schema in Supabase when one is set up
+   (below). Alerts and events are never sent; they stay on the machine that found them.
+
+Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
+flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
+a fake ELF and a PowerShell script. The run stops with an alert unless the canary trips all 23
+alert and review classes.
+
+## Why updates are compared, not judged alone
+
+Before the first poll, the scanner read 438 installed mods: 176,035 files and 2,362 assemblies.
+97 of them had a review or alert finding, every one for an ordinary reason. 29 carried only an
+older Harmony build, whose MonoMod internals load assemblies from bytes and change memory
+protection. 23 carried only loose files such as build scripts. The other 45 had their own code or
+a library doing what mods do: usage counters, log uploaders, multiplayer networking, mod loaders,
+"open folder" buttons, native calls in performance mods. A mod that has always talked to GitHub
+is not news. A texture pack whose update starts calling `HttpClient` is.
+
+Outside the canary, the alert tier held one of our own test builds and one library feature (the
+Lua interpreter MoonSharp's `os.execute`). That is quiet enough to act on every alert.
+
+## Running it
+
+You need Python 3.11 or later, the .NET 9 runtime, a
+[Steam Web API key](https://steamcommunity.com/dev/apikey) for the Workshop listing, and the
+framework build of DepotDownloader 3.4.0 (`DepotDownloader-framework.zip` from its releases page;
+`deploy/build.sh` checks it against a pinned SHA-256). Building the scanner and the canary needs the
+.NET 9 SDK. Python needs no packages beyond the standard library.
+
+```
+deploy/build.sh path/to/DepotDownloader-framework.zip   # scanner, canary and DepotDownloader into build/
+echo "STEAM_API_KEY=..." >> ~/.config/rim-sentinel/env
+python3 -m rim_sentinel selftest                       # with PYTHONPATH=src, or `uv run rim-sentinel selftest`
+python3 -m rim_sentinel baseline --top 200             # optional: queue the 200 most subscribed items
+python3 -m rim_sentinel run
+```
+
+To run it on another machine under systemd:
+
+```
+deploy/deploy.sh --host HOST --key-file path/to/steam-api-key   # copy to ~/rim-sentinel, install the units
+deploy/deploy.sh --host HOST --enable                           # start the timer
+```
+
+The timer starts a run 5 minutes after the last one ends, so runs never overlap. A run gets 25
+minutes. `deploy.sh` refuses while a run is going, since a run uses the files it replaces.
+
+### Commands
+
+```
+rim-sentinel run [--budget-min 25]   self-test, poll, scan the queue, read missing About.xml
+                                     files, send to Supabase, write today's digest
+rim-sentinel poll [--since-hours 2]  queue versions uploaded since the checkpoint
+rim-sentinel scan [--budget-min M] [--limit N]
+rim-sentinel baseline --top N        queue the current version of the N most subscribed items
+rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
+rim-sentinel sync                    send finished versions to Supabase
+rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
+rim-sentinel report [--day YYYY-MM-DD]
+rim-sentinel status
+```
+
+### Data and settings
+
+All data lives in one folder: `RIM_SENTINEL_DATA`, else `/dev/shm/rim-sentinel` where `/dev/shm`
+exists, else `~/.local/share/rim-sentinel`. It holds `state.sqlite`, `run.log`, `reports/`,
+`alerts/`, `flagged/` (the findings behind each event) and a work folder per version, deleted
+after each scan. `/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is
+then compared with its last version there instead of starting over.
+
+Settings come from the environment, then `~/.config/rim-sentinel/env` (or the file
+`RIM_SENTINEL_ENV` names):
+
+| Name | Default | Meaning |
+|---|---|---|
+| `STEAM_API_KEY` or `STEAM_API_KEY_FILE` | none | Steam Web API key, for QueryFiles |
+| `ALERT_CMD` | none | run with each alert file's path as its last argument |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | none | the project holding the `mods` schema |
+| `SUPABASE_ENV` | none | another KEY=VALUE file to read those two from |
+| `LOGIN_GAP_S` | 10 | seconds between DepotDownloader logins |
+| `CAP_MB` | 400 | most code bytes fetched per version |
+| `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
+
+## The mods schema
+
+rim-sentinel can keep a record of every item and version it reads in Supabase, which also gives
+a mod database built from what each upload says about itself. `sql/mods-schema.sql` creates:
+
+- `mods.items`: one row per Workshop item, with its title, creator's Steam id, dates and newest
+  version;
+- `mods.versions`: one row per upload, with its About.xml fields, file counts, a digest of its
+  code files and its capability keys;
+- `mods.packages`: a view listing every item that declares each packageId. Continuations and
+  re-uploads share packageIds, so one packageId can have several items.
+
+Only what a mod or Steam publishes goes there. Subscriber counts change constantly and are left
+out; alerts and events stay local. Row-level security is on with no policies, so only the
+secret key and project members can read it.
+
+To set it up, run the file in the project's SQL editor, then add `mods` to the Data API's
+exposed schemas and save. Until both are done, runs log why and keep every version for a later
+send.
+
+## Limits
+
+- Files skipped by extension are never read. A payload hidden in a `.png` is found only through
+  the loader that reads it, which the scan flags in the assembly that holds it.
+- Renaming alone does not trip the obfuscation check: obfuscators are found by the marker types
+  they leave.
+- Steam limits logins per address. A version costs one or two anonymous logins, spaced
+  `LOGIN_GAP_S` apart; a refused login ends the run, and the queue waits for the next one.
+- Known libraries are cleared by exact SHA-256 (`scanner/known.txt`, built by
+  `scanner/known-from-nuget.sh` from official NuGet packages), never by name.
+- A version is judged against its predecessor. A mod that shipped something hostile in its
+  first upload raises only what its alert tier catches.
+
+## How it is built
+
+rim-sentinel is written with [Claude Code](https://claude.com/claude-code). Its rules were
+tuned against the 438-mod scan above and are held in place by the canary, which every run
+checks, and by the tests in `tests/`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

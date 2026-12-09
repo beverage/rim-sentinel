@@ -1,0 +1,144 @@
+"""State in one SQLite file: items, the versions seen of each, events, and the poll checkpoint.
+
+A finished version is marked unsynced until it reaches the mods schema in Supabase, so a run
+that cannot reach Supabase loses nothing: the next one sends it. Subscriber counts stay here,
+to order the queue, and are never sent.
+"""
+
+import json
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS items(
+    id TEXT PRIMARY KEY, title TEXT, creator TEXT, subs INTEGER, seen INTEGER, created INTEGER);
+CREATE TABLE IF NOT EXISTS versions(
+    id TEXT, hcontent TEXT, time_updated INTEGER, file_size INTEGER, why TEXT,
+    queued INTEGER, status TEXT, tries INTEGER DEFAULT 0, done INTEGER, error TEXT,
+    profile TEXT, files TEXT, meta TEXT, synced INTEGER DEFAULT 0,
+    PRIMARY KEY (id, hcontent));
+CREATE INDEX IF NOT EXISTS versions_status ON versions(status);
+CREATE TABLE IF NOT EXISTS events(
+    n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, id TEXT, hcontent TEXT, kind TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+"""
+
+DONE = ("scanned", "carried")
+# Columns added after the first deployment, for state files made before them.
+ADDED = {"items": {"created": "INTEGER"}, "versions": {"synced": "INTEGER DEFAULT 0"}}
+
+
+class Store:
+    def __init__(self, path):
+        self.db = sqlite3.connect(str(path), timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        for table, cols in ADDED.items():
+            have = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            for col, decl in cols.items():
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    def get(self, k, default=None):
+        r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return r["v"] if r else default
+
+    def put(self, k, v):
+        with self.db:
+            self.db.execute("INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+
+    def known(self, item_id):
+        return self.db.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone() is not None
+
+    def enqueue(self, it, why, now):
+        """Record the item and queue its version unless that version is already here."""
+        with self.db:
+            self.db.execute(
+                "INSERT INTO items(id, title, creator, subs, seen, created) VALUES(?,?,?,?,?,?) ON CONFLICT(id)"
+                " DO UPDATE SET title=excluded.title, creator=excluded.creator, subs=excluded.subs,"
+                " seen=excluded.seen, created=excluded.created",
+                (it["id"], it["title"], it["creator"], it["subs"], now, it.get("time_created") or None))
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO versions(id, hcontent, time_updated, file_size, why, queued, status)"
+                " VALUES(?,?,?,?,?,?, 'queued')",
+                (it["id"], it["hcontent"], it["time_updated"], it["file_size"], why, now))
+            return cur.rowcount == 1
+
+    def queued(self, limit=None, now=None, retry_after=900):
+        """Queued versions, most subscribed first; one that just failed waits retry_after seconds."""
+        sql = ("SELECT v.*, i.title, i.subs FROM versions v JOIN items i USING(id) WHERE v.status='queued'"
+               " AND (v.tries=0 OR v.done IS NULL OR v.done<=?) ORDER BY i.subs DESC, v.time_updated ASC")
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        cutoff = (now - retry_after) if now is not None else 2**62
+        return self.db.execute(sql, (cutoff,)).fetchall()
+
+    def previous(self, item_id, hcontent, time_updated):
+        return self.db.execute(
+            "SELECT * FROM versions WHERE id=? AND hcontent<>? AND status IN ('scanned','carried')"
+            " AND time_updated<=? ORDER BY time_updated DESC, done DESC LIMIT 1",
+            (item_id, hcontent, time_updated)).fetchone()
+
+    def finish(self, item_id, hcontent, status, profile, files, meta, now):
+        with self.db:
+            self.db.execute(
+                "UPDATE versions SET status=?, done=?, error=NULL, profile=?, files=?, meta=?, synced=0"
+                " WHERE id=? AND hcontent=?",
+                (status, now, json.dumps(profile, sort_keys=True), json.dumps(files, sort_keys=True),
+                 json.dumps(meta, sort_keys=True), item_id, hcontent))
+
+    def fail(self, item_id, hcontent, error, now, max_tries=3):
+        """Count a failed try; the version stays queued until it has failed max_tries times."""
+        with self.db:
+            self.db.execute(
+                "UPDATE versions SET tries=tries+1, error=?, done=?,"
+                " status=CASE WHEN tries+1>=? THEN 'failed' ELSE status END WHERE id=? AND hcontent=?",
+                (error[:2000], now, max_tries, item_id, hcontent))
+            r = self.db.execute("SELECT status FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
+        return r["status"]
+
+    def event(self, now, item_id, hcontent, kind, detail):
+        with self.db:
+            self.db.execute("INSERT INTO events(at, id, hcontent, kind, detail) VALUES(?,?,?,?,?)",
+                            (now, item_id, hcontent, kind, json.dumps(detail, sort_keys=True)))
+
+    def counts(self):
+        return {r["status"]: r["n"] for r in self.db.execute("SELECT status, COUNT(*) n FROM versions GROUP BY status")}
+
+    def newest_done(self, item_id):
+        return self.db.execute(
+            "SELECT * FROM versions WHERE id=? AND status IN ('scanned','carried')"
+            " ORDER BY time_updated DESC, done DESC LIMIT 1", (item_id,)).fetchone()
+
+    def unsynced(self, limit):
+        return self.db.execute(
+            "SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
+            " WHERE v.status IN ('scanned','carried') AND v.synced=0 ORDER BY v.done LIMIT ?", (limit,)).fetchall()
+
+    def mark_synced(self, keys):
+        with self.db:
+            self.db.executemany("UPDATE versions SET synced=1 WHERE id=? AND hcontent=?", keys)
+
+    def unsynced_count(self):
+        return self.db.execute(
+            "SELECT COUNT(*) FROM versions WHERE status IN ('scanned','carried') AND synced=0").fetchone()[0]
+
+    def missing_about(self, limit):
+        """Each item's newest finished version, where it was finished before About.xml was read."""
+        return self.db.execute(
+            "SELECT v.*, i.title FROM versions v JOIN items i USING(id)"
+            " WHERE v.status IN ('scanned','carried') AND json_extract(v.meta, '$.about') IS NULL"
+            " AND v.time_updated = (SELECT MAX(time_updated) FROM versions w"
+            "   WHERE w.id=v.id AND w.status IN ('scanned','carried'))"
+            " ORDER BY i.subs DESC LIMIT ?", (limit,)).fetchall()
+
+    def set_about(self, item_id, hcontent, about, about_sha1):
+        row = self.db.execute("SELECT meta FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
+        meta = json.loads(row["meta"] or "{}")
+        meta["about"], meta["about_sha1"] = about, about_sha1
+        with self.db:
+            self.db.execute("UPDATE versions SET meta=?, synced=0 WHERE id=? AND hcontent=?",
+                            (json.dumps(meta), item_id, hcontent))

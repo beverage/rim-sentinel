@@ -1,0 +1,13 @@
+# Build output: the scanner, the canary mod, DepotDownloader (deploy/deploy.sh makes it)
+/build/
+scanner/bin/
+scanner/obj/
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+# Data and keys never belong in the repo
+*.sqlite
+env
+.env

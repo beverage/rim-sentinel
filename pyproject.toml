@@ -1,0 +1,38 @@
+[project]
+name = "rim-sentinel"
+version = "0.1.0"
+description = "Watches RimWorld's Steam Workshop for mod updates that gain dangerous capabilities"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "MrBeverage", email = "rimworld@beverage.me" }]
+dependencies = []
+keywords = ["rimworld", "steam-workshop", "malware", "static-analysis", "dotnet"]
+
+[project.urls]
+Repository = "https://github.com/beverage/rim-sentinel"
+
+[project.scripts]
+rim-sentinel = "rim_sentinel.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rim_sentinel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
