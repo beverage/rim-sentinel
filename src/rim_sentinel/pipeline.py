@@ -4,10 +4,16 @@ A version is compared with the item's last finished version: from local state, o
 none (a reboot clears /dev/shm), from the mods schema in Supabase. Code files are compared by a
 digest of their paths and SHA-1s, so a version that changed no code file downloads nothing but
 its About.xml, and that only when the About.xml itself changed.
+
+A scanned version that ships a Python interpreter also has its bundled Python compared with
+PyPI and python-build-standalone (bundle.py). That runs on every such version, not only the one
+that first gained the interpreter: an update that edits a module inside the bundle gains no
+capability, and this comparison is what sees it.
 """
 
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -16,11 +22,13 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import profile
-from .fetch import FetchError, LoginRefused, ScanError, parse_manifest, select
+from . import bundle, profile
+from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
 LINK = "https://steamcommunity.com/sharedfiles/filedetails/?id={}"
+PYTHON_KEY = "bundled-interpreter|Python interpreter|"
+BUNDLE_TRIES = 24  # checks of one version that did not reach upstream, before it is left
 
 
 def utc(ts):
@@ -40,6 +48,25 @@ def code_digest(code):
     for path in sorted(code):
         h.update(f"{path}\t{code[path]}\n".encode())
     return h.hexdigest()
+
+
+def write_json(path, obj):
+    """Write through a temporary file, so a run killed mid-write leaves the old file whole."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_heads(dest, paths):
+    """The first 16 bytes of each downloaded file; a file the size cap left out is skipped."""
+    out = {}
+    for p in paths:
+        try:
+            with open(dest / p, "rb") as f:
+                out[p] = f.read(16)
+        except OSError:
+            pass
+    return out
 
 
 def write_stub_about(dest, title):
@@ -79,8 +106,9 @@ def find_previous(cfg, store, remote, item_id, h, time_updated):
     return None, None
 
 
-def process(cfg, store, fetcher, scanner, row, now=None, remote=None):
-    """Scan one queued version. Returns a one-line summary for the log."""
+def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None):
+    """Scan one queued version. Returns a one-line summary for the log. `until` (epoch seconds)
+    is the end of the run's budget, which a bundle check does not fetch past."""
     now = now or int(time.time())
     item_id, h, title = row["id"], row["hcontent"], row["title"]
     prev, source = find_previous(cfg, store, remote, item_id, h, row["time_updated"])
@@ -176,9 +204,15 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None):
 
         tag = "baseline" if d["baseline"] else f"vs {against}"
         what = ", ".join(f"{k} {len(v) or ''}".strip() for k, v in evs) or "no change"
-        return f"{item_id} {h} [{pid}] scanned {len(code)} code files, {len(findings)} findings ({tag}): {what}"
+        line = f"{item_id} {h} [{pid}] scanned {len(code)} code files, {len(findings)} findings ({tag}): {what}"
+        if cfg.bundle_min <= 0 or not any(k.startswith(PYTHON_KEY) for k in cur["keys"]):
+            return line
+        # The check reads only .pyc headers from the download; it runs after the folder is gone.
+        heads = read_heads(dest, [p for p in code if p.lower().endswith(".pyc")])
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    msg = check_bundle(cfg, store, row, files, lambda ps: {p: heads[p] for p in ps if p in heads}, now, until)
+    return f"{line}; bundle: {msg}"
 
 def fill_about(cfg, store, fetcher, row):
     """Read About.xml for a version finished before rim-sentinel read it: one manifest, one file."""
@@ -213,14 +247,156 @@ def fill_about(cfg, store, fetcher, row):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def check_bundle(cfg, store, row, files, headers, now, until=None, tries=0):
+    """Compare a version's bundled Python with upstream and alert on what is new since the item's
+    last check. The version is recorded already, so a failure here only loses the check.
+
+    `headers` returns the first 16 bytes of those .pyc files it can read. The check stops fetching
+    at the run's end (`until`, epoch seconds) or after BUNDLE_MIN, whichever comes first. PyPI's
+    release listings and python-build-standalone's checksum lists are fetched on every check, so
+    what is not compared by then waits for a later run: a check that did not reach every archive
+    it needed, or that raised an error, keeps its input under bundles/pending/, for retry_bundles
+    to run it again, up to BUNDLE_TRIES checks in all."""
+    read = {}
+    try:
+        return _check_bundle(cfg, store, row, files, headers, now, until, tries, read)
+    except Exception as e:  # noqa: BLE001 - a broken check must not cost the run
+        msg = f"failed: {type(e).__name__}: {e}"
+        try:
+            return msg + keep_for_retry(cfg, store, row, files, read, tries, now, {"unchecked": [msg]})
+        except Exception:  # noqa: BLE001
+            return msg
+
+
+def keep_for_retry(cfg, store, row, files, read, tries, now, info):
+    """Keep a check's input for retry_bundles, or drop it with an event once it has had its tries."""
+    item_id, h = row["id"], row["hcontent"]
+    pending = cfg.data / "bundles" / "pending" / f"{item_id}.json"
+    if tries + 1 >= BUNDLE_TRIES:
+        pending.unlink(missing_ok=True)
+        detail = {"title": row["title"], "subs": row["subs"], "time_updated": row["time_updated"], "previous": None,
+                  "samples": {}, **info, "kind": "bundle-unchecked", "keys": info["unchecked"]}
+        store.event(now, item_id, h, "bundle-unchecked", detail)
+        return f"; given up after {tries + 1} tries"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    keep = {k: row[k] for k in ("id", "hcontent", "title", "subs", "time_updated")}
+    write_json(pending, {"row": keep, "tries": tries + 1, "files": [[f.path, f.size, f.sha1] for f in files],
+                         "headers": {p: b.hex() for p, b in read.items()}})
+    return "; a later run tries again"
+
+
+def unchecked_parts(result):
+    out = [f"{p['name']} {p['version']}: {p['status']}" for rt in result["runtimes"]
+           for p in rt["packages"] if p["status"] != "checked"]
+    out += [f"interpreter: {rt['interpreter']['status']}" for rt in result["runtimes"]
+            if rt["interpreter"]["status"] != "checked"]
+    return out
+
+
+def bundle_summary(result):
+    out = []
+    for rt in result["runtimes"]:
+        a, b, c, _ = bundle.counts(rt)
+        text = f"{a} identical, {b} differ, {c} from no upstream archive"
+        if n := len(rt["unaccounted"].get("runtime", [])):
+            text += f", interpreter not compared: {n} of its files counted apart"
+        bc = rt.get("bytecode")
+        if bc and bc["asked"] > bc["read"]:
+            text += f", {bc['asked'] - bc['read']} .pyc caches not read (left out by the size cap)"
+        out.append(text)
+    return "; ".join(out) or "no Python runtime in the manifest"
+
+
+def _check_bundle(cfg, store, row, files, headers, now, until, tries, read):
+    item_id, h = row["id"], row["hcontent"]
+    seconds = cfg.bundle_min * 60
+    if until is not None:
+        seconds = max(0.0, min(seconds, until - time.time()))
+
+    def bytecode(paths):
+        got = headers(paths)
+        read.update(got)
+        return got
+
+    result = bundle.check(files, cache=cfg.data / "upstream", bytecode=bytecode, deadline=time.monotonic() + seconds)
+    folder = cfg.data / "bundles"
+    (folder / "pending").mkdir(parents=True, exist_ok=True)
+    out = folder / f"{item_id}_{h}.json"
+    out.write_text(json.dumps(result, indent=1, sort_keys=True), encoding="utf-8")
+    found = bundle.problems(result, bundle.manifest_index(files))
+    complete = all(bundle.complete(rt) for rt in result["runtimes"])
+
+    # The item's record holds the problems already alerted on, and `base`, the version whose
+    # complete check they come from. An incomplete check withholds the files no archive put
+    # there, so it only adds to the record; a complete one replaces it. The record is written
+    # after the alert, so a failed alert is raised again by the next check.
+    last_path = folder / f"{item_id}.last.json"
+    try:
+        last = json.loads(last_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = None
+    if not isinstance(last, dict) or not isinstance(last.get("problems"), dict):
+        last = None  # not a record this code wrote; the check replaces it
+    seen = last["problems"] if last else {}
+    base = last.get("base") if last else None
+    new = {p: v for p, v in found.items() if seen.get(p, [None, None])[1] != v[1]}
+    summary = bundle_summary(result)
+    info = {"title": row["title"], "subs": row["subs"], "time_updated": row["time_updated"], "previous": base,
+            "samples": {}, "unchecked": unchecked_parts(result)[:50], "result": str(out)}
+    if new:
+        detail = {**info, "kind": "bundle", "count": len(new),
+                  "keys": [f"{what}: {p}" for p, (what, _) in sorted(new.items())][:50]}
+        store.event(now, item_id, h, "bundle", detail)
+        raise_alert(cfg, item_id, h, detail, now)
+    write_json(last_path, {"base": h, "problems": found} if complete else {"base": base, "problems": {**seen, **found}})
+
+    if complete:
+        (folder / "pending" / f"{item_id}.json").unlink(missing_ok=True)
+    else:
+        summary += ", upstream not all reached" + keep_for_retry(cfg, store, row, files, read, tries, now, info)
+    if new:
+        summary += f"; {len(new)} new since the last check: alert"
+    return summary
+
+
+def retry_bundles(cfg, store, until):
+    """Run again, oldest first, the bundle checks that did not reach every upstream archive, from
+    their saved input: no Steam login and no download of the mod. Returns one line per check."""
+    out = []
+    if cfg.bundle_min <= 0:
+        return out
+    folder = cfg.data / "bundles" / "pending"
+    paths = sorted(folder.glob("*.json"), key=lambda q: q.stat().st_mtime) if folder.is_dir() else []
+    for path in paths:
+        if time.time() >= until:
+            break
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            row, tries = saved["row"], saved["tries"]
+            files = [ManifestFile(*f) for f in saved["files"]]
+            heads = {k: bytes.fromhex(v) for k, v in saved["headers"].items()}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            path.unlink(missing_ok=True)
+            out.append(f"bundle retry: {path.name} dropped, not readable: {type(e).__name__}")
+            continue
+        msg = check_bundle(cfg, store, row, files, lambda ps, heads=heads: {p: heads[p] for p in ps if p in heads},
+                           int(time.time()), until, tries)
+        out.append(f"{row['id']} {row['hcontent']} bundle retry {tries}: {msg}")
+    return out
+
+
 def raise_alert(cfg, item_id, h, detail, now):
     """Write the alert where a person reads it, then hand it to ALERT_CMD if one is set."""
     folder = cfg.data / "alerts"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{datetime.fromtimestamp(now, UTC).strftime('%Y%m%dT%H%M%SZ')}-{item_id}.md"
+    # A bundle alert can follow the version's own alert within the second, so it is named apart.
+    tail = "-bundle" if detail.get("kind") == "bundle" else ""
+    path = folder / f"{datetime.fromtimestamp(now, UTC).strftime('%Y%m%dT%H%M%SZ')}-{item_id}{tail}.md"
     if item_id == "selftest":
         text = ("# rim-sentinel alert: the scanner's self-test failed\n\nThe canary mod no longer trips "
                 "every class it should, so no scan can be trusted. See run.log.\n")
+    elif detail.get("kind") == "bundle":
+        text = bundle_alert_text(item_id, h, detail)
     else:
         text = alert_text(cfg, item_id, h, detail)
     path.write_text(text, encoding="utf-8")
@@ -248,5 +424,32 @@ def alert_text(cfg, item_id, h, detail):
         lines.append(f"- `{k}`")
         for s in detail["samples"].get(k, []):
             lines.append(f"  - {s}")
+    if cfg.bundle_min > 0 and any(k.startswith(PYTHON_KEY) for k in detail["keys"]):
+        lines += ["", ("The bundled Python is compared with PyPI and python-build-standalone next. A second alert "
+                  "follows for files that differ from upstream or that no upstream archive put there; run.log "
+                  "has the result, with what could not be compared.")]
     lines += ["", "Raw findings: " + str(cfg.data / "flagged" / item_id / f"{h}.jsonl"), ""]
+    return "\n".join(lines)
+
+
+def bundle_alert_text(item_id, h, detail):
+    lines = [
+        f"# rim-sentinel alert: {detail['title']}: its bundled Python holds files upstream did not publish",
+        "",
+        f"- Item: {LINK.format(item_id)} ({detail['subs']} subscribers)",
+        f"- Version: {h}, uploaded {utc(detail['time_updated'])}",
+        f"- Compared with: the last complete check, of version {detail['previous']}" if detail["previous"]
+        else "- Compared with: no earlier complete check of this item",
+        "",
+        f"## Files new since then ({detail['count']})",
+        "",
+    ]
+    lines += [f"- {k}" for k in detail["keys"]]
+    if detail["count"] > len(detail["keys"]):
+        lines.append(f"- and {detail['count'] - len(detail['keys'])} more")
+    if detail["unchecked"]:
+        lines += ["", "## Not compared with upstream", "",
+                  "Files of these may be among the ones above.", ""]
+        lines += [f"- {u}" for u in detail["unchecked"]]
+    lines += ["", f"Full result: {detail['result']}", ""]
     return "\n".join(lines)

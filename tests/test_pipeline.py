@@ -1,10 +1,14 @@
 """The pipeline end to end with DepotDownloader and the scanner faked."""
 
+import hashlib
+import io
 import json
+import time
+import zipfile
 
 import pytest
 
-from rim_sentinel import config, pipeline, report
+from rim_sentinel import bundle, config, pipeline, report
 from rim_sentinel import remote as pipeline_remote
 from rim_sentinel.fetch import DepotDownloader, FetchError, LoginRefused
 from rim_sentinel.store import Store
@@ -17,7 +21,7 @@ def listing(files):
 
 class FakeFetcher:
     def __init__(self):
-        self.versions, self.downloads, self.fail_manifest = {}, [], set()
+        self.versions, self.downloads, self.fail_manifest, self.content = {}, [], set(), {}
 
     def manifest(self, h, work):
         if h in self.fail_manifest:
@@ -28,7 +32,7 @@ class FakeFetcher:
         self.downloads.append((h, sorted(paths)))
         for p in paths:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
-            (dest / p).write_bytes(b"MZ")
+            (dest / p).write_bytes(self.content.get(p, b"MZ"))
 
 
 class FakeScanner:
@@ -304,3 +308,234 @@ def test_old_state_gains_the_new_columns_and_about_is_filled_later(env, tmp_path
     assert "some.mod" in pipeline.fill_about(env[0], s, fetcher, s.missing_about(10)[0])
     assert s.missing_about(10) == [] and s.unsynced_count() == 1
     s.close()
+
+
+def sha1(b):
+    return hashlib.sha1(b).hexdigest()
+
+
+class FakePyPI:
+    """PyPI holding one wheel, foo 1.0, until it goes down."""
+
+    def __init__(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("foo/__init__.py", b"x = 1")
+            z.writestr("foo-1.0.dist-info/METADATA", b"Name: foo")
+        self.wheel, self.down, self.calls = buf.getvalue(), False, 0
+
+    def __call__(self, url):
+        self.calls += 1
+        if self.down:
+            raise bundle.Unreachable(f"{url}: URLError")
+        if url == "https://pypi.org/pypi/foo/1.0/json":
+            return json.dumps({"urls": [{"filename": "foo-1.0-py3-none-any.whl", "url": "https://files/foo.whl",
+                                         "packagetype": "bdist_wheel",
+                                         "digests": {"sha256": hashlib.sha256(self.wheel).hexdigest()}}]}).encode()
+        if url == "https://files/foo.whl":
+            return self.wheel
+        raise AssertionError(f"unexpected fetch {url}")
+
+
+PY = {"Tier": "alert", "Class": "bundled-interpreter", "What": "Python interpreter", "File": "rt/python312.dll"}
+SITE = "rt/Lib/site-packages"
+
+
+def test_a_bundled_python_is_checked_on_every_scanned_update_and_alerts_only_on_what_is_new(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    pypi = FakePyPI()
+    monkeypatch.setattr(bundle, "get_bytes", pypi)
+    clean = [("rt/python312.dll", 4096, "d" * 40), (f"{SITE}/foo/__init__.py", 5, sha1(b"x = 1")),
+             (f"{SITE}/foo-1.0.dist-info/METADATA", 9, sha1(b"Name: foo"))]
+    tampered = [clean[0], (f"{SITE}/foo/__init__.py", 9, sha1(b"steal()"), ), clean[2],
+                (f"{SITE}/zz.pth", 12, sha1(b"import evil")), (f"{SITE}/foo/__pycache__/__init__.cpython-312.pyc", 20, "c" * 40)]
+    fetcher.content[f"{SITE}/foo/__pycache__/__init__.cpython-312.pyc"] = b"\xcb\r\r\n\x01\x00\x00\x00" + bytes(12)
+    fetcher.versions = {
+        "h1": clean,
+        "h2": tampered,
+        "h3": [("rt/python312.dll", 4096, "e" * 40), *tampered[1:]],                  # same bundle, new dll
+        "h4": [*tampered, (f"{SITE}/foo/new.py", 3, sha1(b"new"))],                    # PyPI down
+    }
+    scanner.by_version = {h: [PY] for h in fetcher.versions}
+
+    def run(h, t):
+        store.enqueue(item(h, t), "update", t)
+        return run_one(cfg, store, fetcher, scanner, t + 1)
+
+    msg = run("h1", 100)
+    assert "bundle: 2 identical, 0 differ, 0 from no upstream archive, interpreter not compared: 1 of its files" in msg
+    assert "alert" in msg.split("bundle:")[0]
+    (first,) = (cfg.data / "alerts").glob("*.md")
+    assert "A second alert follows" in first.read_text() and not first.name.endswith("-bundle.md")
+
+    msg = run("h2", 200)
+    assert "3 new since the last check: alert" in msg
+    text = next(p for p in (cfg.data / "alerts").glob("*-bundle.md")).read_text()
+    assert "differs from upstream: rt/Lib/site-packages/foo/__init__.py" in text
+    assert "startup file from no upstream archive: rt/Lib/site-packages/zz.pth" in text
+    assert "cache that runs without checking its .py" in text and "version h1" in text
+
+    assert "new since" not in run("h3", 300)                    # nothing new in the bundle
+    # PyPI is down: foo is not compared, so foo/new.py, which no archive holds, is not reported yet.
+    pypi.down = True
+    msg = run("h4", 400)
+    assert "upstream not all reached; a later run tries again" in msg and "new since" not in msg
+    assert (cfg.data / "bundles" / "pending" / "42.json").exists()
+    assert "retry 1" in pipeline.retry_bundles(cfg, store, time.time() + 60)[0]   # still down
+    pypi.down = False
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "42 h4 bundle retry 2" in line and "1 new since the last check: alert" in line  # foo/new.py only
+    assert not (cfg.data / "bundles" / "pending" / "42.json").exists()
+    assert pipeline.retry_bundles(cfg, store, time.time() + 60) == []
+    kinds = [r["kind"] for r in store.db.execute("SELECT kind FROM events ORDER BY n")]
+    assert kinds == ["alert", "bundle", "bundle"]
+    last = max((cfg.data / "alerts").glob("*.md")).read_text()
+    assert "from no upstream archive: rt/Lib/site-packages/foo/new.py" in last and "version h3" in last
+    assert "## Bundled Python (1)" in report.build(store, "1970-01-01")      # the retry ran at the real time
+    assert json.loads((cfg.data / "bundles" / "42_h4.json").read_text())["runtimes"][0]["differ"] == [f"{SITE}/foo/__init__.py"]
+
+
+def test_a_bundle_check_fetches_nothing_past_the_run_and_is_left_after_its_tries(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    pypi = FakePyPI()
+    monkeypatch.setattr(bundle, "get_bytes", pypi)
+    fetcher.versions = {"h1": [("rt/python312.dll", 4096, "d" * 40), (f"{SITE}/foo/__init__.py", 5, sha1(b"x = 1")),
+                               (f"{SITE}/foo-1.0.dist-info/METADATA", 9, sha1(b"Name: foo"))]}
+    scanner.by_version = {"h1": [PY]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    row = store.queued(1, now=1001)[0]
+    msg = pipeline.process(cfg, store, fetcher, scanner, row, now=1001, until=time.time() - 1)
+    assert "upstream not all reached; a later run tries again" in msg and pypi.calls == 0
+    assert pipeline.retry_bundles(cfg, store, time.time() - 1) == []          # no time left: not tried
+    monkeypatch.setattr(pipeline, "BUNDLE_TRIES", 2)
+    pypi.down = True
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "upstream not all reached; given up after 2 tries" in line
+    assert list((cfg.data / "bundles" / "pending").iterdir()) == []
+    (ev,) = store.db.execute("SELECT detail FROM events WHERE kind='bundle-unchecked'").fetchall()
+    assert "foo 1.0: not checked" in ev["detail"]
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    assert "## Bundled Python not compared (1)" in report.build(store, day)
+
+    (cfg.data / "bundles" / "pending" / "7.json").write_text("{not json")
+    assert "dropped, not readable" in pipeline.retry_bundles(cfg, store, time.time() + 60)[0]
+
+
+def test_a_broken_bundle_check_does_not_cost_the_scan(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [("rt/python312.dll", 4096, "d" * 40)]}
+    scanner.by_version = {"h1": [PY]}
+
+    def broken(*a, **k):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(bundle, "check", broken)
+    store.enqueue(item("h1", 100), "new", 1000)
+    assert "bundle: failed: RuntimeError: bug" in run_one(cfg, store, fetcher, scanner, 1001)
+    assert store.db.execute("SELECT status FROM versions").fetchone()[0] == "scanned"
+
+
+def test_no_bundle_check_without_a_python_interpreter_or_when_turned_off(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    monkeypatch.setattr(bundle, "check", lambda *a, **k: pytest.fail("checked"))
+    fetcher.versions = {"h1": [("1.6/Assemblies/Foo.dll", 4096, "a" * 40)], "h2": [("rt/python312.dll", 4096, "d" * 40)]}
+    scanner.by_version = {"h1": [NET], "h2": [PY]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    assert "bundle" not in run_one(cfg, store, fetcher, scanner, 1001)
+    cfg.bundle_min = 0
+    store.enqueue(item("h2", 200), "update", 2000)
+    assert "bundle" not in run_one(cfg, store, fetcher, scanner, 2001)
+
+
+def test_a_version_that_gains_python_and_fails_the_bundle_check_keeps_both_alerts(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    monkeypatch.setattr(bundle, "get_bytes", FakePyPI())
+    fetcher.versions = {"h1": [("rt/python312.dll", 4096, "d" * 40), (f"{SITE}/zz.pth", 12, sha1(b"import evil"))]}
+    scanner.by_version = {"h1": [PY]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    assert "1 new since the last check: alert" in run_one(cfg, store, fetcher, scanner, 1001)
+    names = sorted(p.name for p in (cfg.data / "alerts").glob("*.md"))
+    assert names == ["19700101T001641Z-42-bundle.md", "19700101T001641Z-42.md"]
+
+
+def test_a_check_that_fails_after_comparing_costs_neither_the_scan_nor_the_run(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    monkeypatch.setattr(bundle, "get_bytes", FakePyPI())
+    fetcher.versions = {h: [("rt/python312.dll", 4096, "d" * 40), (f"{SITE}/zz.pth", 12, sha1(b"import evil" + h.encode()))]
+                        for h in ("h1", "h2")}
+    scanner.by_version = {"h1": [PY], "h2": [PY]}
+
+    real = pipeline.raise_alert
+
+    def no_disk(cfg_, item_id, h, detail, now):
+        if detail.get("kind") == "bundle":
+            raise OSError("No space left on device")
+        return real(cfg_, item_id, h, detail, now)
+
+    # The bundle alert cannot be written: the version stays recorded, and the item's record is
+    # left alone, so the next check raises the alert again.
+    monkeypatch.setattr(pipeline, "raise_alert", no_disk)
+    store.enqueue(item("h1", 100), "new", 1000)
+    msg = run_one(cfg, store, fetcher, scanner, 1001)
+    assert "bundle: failed: OSError: No space left on device; a later run tries again" in msg
+    assert store.db.execute("SELECT status FROM versions").fetchone()[0] == "scanned"
+    assert not (cfg.data / "bundles" / "42.last.json").exists()
+    monkeypatch.setattr(pipeline, "raise_alert", real)
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "42 h1 bundle retry 1" in line and "1 new since the last check: alert" in line
+    assert not list((cfg.data / "bundles").rglob("*.tmp")) and not list((cfg.data / "bundles" / "pending").iterdir())
+
+    # A check that fails every time is dropped after its tries, with an event, not retried forever.
+    monkeypatch.setattr(pipeline, "BUNDLE_TRIES", 2)
+    monkeypatch.setattr(bundle, "check", lambda *a, **k: 1 / 0)
+    assert store.rescan("42", 2000) == "h1"
+    assert "a later run tries again" in run_one(cfg, store, fetcher, scanner, 2001)
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "failed: ZeroDivisionError" in line and "given up after 2 tries" in line
+    assert pipeline.retry_bundles(cfg, store, time.time() + 60) == []
+    (ev,) = store.db.execute("SELECT detail FROM events WHERE kind='bundle-unchecked'").fetchall()
+    assert "ZeroDivisionError" in ev["detail"]
+    monkeypatch.undo()
+    monkeypatch.setattr(bundle, "get_bytes", FakePyPI())
+
+    # A record of another shape is replaced, not tripped over on every later check.
+    (cfg.data / "bundles" / "42.last.json").write_text('{"problems": []}')
+    store.enqueue(item("h2", 300), "update", 3000)
+    assert "1 new since the last check: alert" in run_one(cfg, store, fetcher, scanner, 3001)
+    assert json.loads((cfg.data / "bundles" / "42.last.json").read_text())["base"] == "h2"
+
+
+def test_the_check_runs_after_the_download_is_removed_and_counts_caches_it_could_not_read(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    monkeypatch.setattr(bundle, "get_bytes", FakePyPI())
+    cached, capped = f"{SITE}/foo/__pycache__/a.cpython-312.pyc", f"{SITE}/foo/__pycache__/b.cpython-312.pyc"
+    fetcher.content[cached] = b"\xcb\r\r\n\x01\x00\x00\x00" + bytes(12)
+    fetcher.versions = {"h1": [("rt/python312.dll", 4096, "d" * 40), (f"{SITE}/foo/__init__.py", 5, sha1(b"x = 1")),
+                               (f"{SITE}/foo-1.0.dist-info/METADATA", 9, sha1(b"Name: foo")),
+                               (f"{SITE}/foo/a.py", 1, sha1(b"a")), (f"{SITE}/foo/b.py", 1, sha1(b"b")),
+                               (cached, 20, "c" * 40), (capped, 30, "e" * 40)]}
+    cfg.cap_bytes = 4096 + 9 + 5 + 1 + 1 + 20                             # b.cpython-312.pyc is left out
+    scanner.by_version = {"h1": [PY]}
+    real, seen = bundle.check, []
+
+    def check(files, **kw):
+        seen.append((cfg.data / "work" / "42_h1").exists())
+        return real(files, **kw)
+
+    monkeypatch.setattr(bundle, "check", check)
+    store.enqueue(item("h1", 100), "new", 1000)
+    msg = run_one(cfg, store, fetcher, scanner, 1001)
+    assert seen == [False]
+    assert "1 .pyc caches not read (left out by the size cap)" in msg
+    assert "cache that runs without checking its .py: " + cached in max((cfg.data / "alerts").glob("*-bundle.md")).read_text()
+
+
+def test_the_first_alert_promises_no_bundle_check_while_it_is_off(env):
+    cfg, store, fetcher, scanner = env
+    cfg.bundle_min = 0
+    fetcher.versions = {"h1": [("rt/python312.dll", 4096, "d" * 40)]}
+    scanner.by_version = {"h1": [PY]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    (alert,) = (cfg.data / "alerts").glob("*.md")
+    assert "Python interpreter" in alert.read_text() and "second alert" not in alert.read_text()

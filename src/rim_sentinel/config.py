@@ -51,6 +51,7 @@ class Config:
     alert_cmd: str | None
     cap_bytes: int
     login_gap: float = 10.0
+    bundle_min: float = 15.0
     supabase_url: str | None = None
     supabase_key: str | None = None
 
@@ -91,6 +92,7 @@ def load():
         alert_cmd=get("ALERT_CMD"),
         cap_bytes=int(get("CAP_MB", "400")) * 1024 * 1024,
         login_gap=float(get("LOGIN_GAP_S", "10")),
+        bundle_min=float(get("BUNDLE_MIN", "15")),
         supabase_url=get("SUPABASE_URL") or sb.get("SUPABASE_URL") or None,
         supabase_key=get("SUPABASE_SECRET_KEY") or sb.get("SUPABASE_SECRET_KEY") or None,
     )

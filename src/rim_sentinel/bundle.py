@@ -62,6 +62,10 @@ class NotFound(BundleError):
     pass
 
 
+class Unreachable(BundleError):
+    """Upstream was not reached, or the check's time ran out: a later check may get further."""
+
+
 def get_bytes(url, timeout=120, tries=3, limit=MAX_ARCHIVE):
     last = None
     for attempt in range(tries):
@@ -88,7 +92,7 @@ def get_bytes(url, timeout=120, tries=3, limit=MAX_ARCHIVE):
             last = type(e).__name__
         if attempt + 1 < tries:
             time.sleep(3 * 2**attempt)
-    raise BundleError(f"{url}: {last}")
+    raise Unreachable(f"{url}: {last}")
 
 
 @dataclass
@@ -287,12 +291,18 @@ def tar_files(data, strip=1):
 
 
 class Upstream:
-    """Fetches and hashes upstream archives, keeping each archive's file hashes by its SHA-256."""
+    """Fetches and hashes upstream archives, keeping each archive's file hashes by its SHA-256.
+    Past `deadline` (time.monotonic()) nothing more is fetched; cached hashes are still read."""
 
-    def __init__(self, get=get_bytes, cache=None):
-        self.get, self.cache = get, cache
+    def __init__(self, get=get_bytes, cache=None, deadline=None):
+        self.get, self.cache, self.deadline = get, cache, deadline
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
+
+    def fetch(self, url):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise Unreachable(f"{url.rsplit('/', 1)[-1]}: the check's time ran out first")
+        return self.get(url)
 
     def files(self, url, sha256, reader, kind, size=None):
         name = url.rsplit("/", 1)[-1]
@@ -306,7 +316,7 @@ class Upstream:
                 hit.unlink(missing_ok=True)  # cut short; read the archive again
         if size and size > MAX_ARCHIVE:
             raise BundleError(f"{name}: {size >> 20} MB, over the {MAX_ARCHIVE >> 20} MB cap")
-        data = self.get(url)
+        data = self.fetch(url)
         if hashlib.sha256(data).hexdigest() != sha256:
             raise BundleError(f"{name}: SHA-256 differs from the one its index publishes")
         try:
@@ -326,12 +336,12 @@ class Upstream:
             raise BundleError(f"{name!r} {version!r}: not a name PyPI would hold")
         url = f"https://pypi.org/pypi/{urllib.parse.quote(name)}/{urllib.parse.quote(version)}/json"
         try:
-            return json.loads(self.get(url))
+            return json.loads(self.fetch(url))
         except ValueError:
             raise BundleError(f"{url}: not JSON") from None
 
     def pbs_assets(self, build):
-        sums = self.get(f"{PBS}/{build}/SHA256SUMS").decode("utf-8", "replace")
+        sums = self.fetch(f"{PBS}/{build}/SHA256SUMS").decode("utf-8", "replace")
         return dict(reversed(line.split()) for line in sums.splitlines() if len(line.split()) == 2)
 
 
@@ -395,7 +405,7 @@ def check_interpreter(rt, index, up, build, matched, differ):
         try:
             files = up.files(f"{PBS}/{build}/{urllib.parse.quote(asset)}", names[asset], lambda d: tar_files(d, 1), "tar1")
         except BundleError as e:
-            failed.append(str(e))
+            failed.append(e)
             continue
         m, df = {}, {}
         counts = compare(index, rt.root, files, asset, m, df)
@@ -403,8 +413,11 @@ def check_interpreter(rt, index, up, build, matched, differ):
             best = (arch, asset, counts, m, df)
         if counts["differ"] == 0 and counts["identical"]:
             break
-    if best is None:
-        raise BundleError("; ".join(failed))
+    # A build that was not reached may be the one that matches: unless one already matched cleanly,
+    # report the interpreter as not checked rather than name files that differ from the wrong build.
+    if best is None or (best[2]["differ"] and any(isinstance(e, Unreachable) for e in failed)):
+        cls = Unreachable if any(isinstance(e, Unreachable) for e in failed) else BundleError
+        raise cls("; ".join(map(str, failed)))
     arch, asset, counts, m, df = best
     if rt.platform_assumed and counts["identical"]:
         rt.platform = next(p for p, a in PBS_ARCH.items() if a == arch)
@@ -414,7 +427,8 @@ def check_interpreter(rt, index, up, build, matched, differ):
     for k, v in df.items():
         if k not in matched:
             differ.setdefault(k, v)
-    return {"status": "checked", "build": build, "asset": asset, **counts, **({"failed": failed} if failed else {})}
+    return {"status": "checked", "build": build, "asset": asset, **counts,
+            **({"failed": [str(e) for e in failed]} if failed else {})}
 
 
 def sdist_files(raw, site, index):
@@ -443,6 +457,8 @@ def check_package(rt, index, up, name, version, matched, differ):
         rel = up.release(name, version)
     except NotFound:
         return result("not on PyPI")
+    except Unreachable as e:
+        return result(f"not checked: {e}", retry=True)
     except BundleError as e:
         return result(f"not checked: {e}")
     urls = rel.get("urls") or []
@@ -462,6 +478,8 @@ def check_package(rt, index, up, name, version, matched, differ):
                 return result("not checked: PyPI has no wheel for this runtime and no sdist")
             raw = up.files(sdist["url"], sdist.get("digests", {}).get("sha256"), lambda d: tar_files(d, 1), "tar1", sdist.get("size"))
             files, label = sdist_files(raw, rt.site, index), sdist["filename"]
+    except Unreachable as e:
+        return result(f"not checked: {e}", retry=True)
     except BundleError as e:
         return result(f"not checked: {e}")
     return result("checked", source=label, **compare(index, rt.site, files, label, matched, differ))
@@ -522,11 +540,12 @@ def where(root, site):
     return root or "the mod's top folder"
 
 
-def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecode=None):
-    """Compare each bundled runtime with upstream. `bytecode`, given, fetches the first 16 bytes
-    of the listed .pyc files, so the caches no archive holds can be sorted by their headers."""
+def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecode=None, deadline=None):
+    """Compare each bundled runtime with upstream. `bytecode`, given, returns the first 16 bytes
+    of those listed .pyc files it can read, so the caches no archive holds can be sorted by their
+    headers. Past `deadline` (time.monotonic()) no more archives are fetched."""
     index = manifest_index(files)
-    up = Upstream(get or get_bytes, cache)
+    up = Upstream(get or get_bytes, cache, deadline)
     runtimes = find_runtimes(index)
     mine, outside = [[] for _ in runtimes], 0
     for p in index:
@@ -540,6 +559,8 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
         log(f"runtime {where(rt.root, rt.site)}: Python {rt.pyver or '?'} {rt.platform or ''}")
         try:
             rt.report["interpreter"] = check_interpreter(rt, index, up, build, matched, differ)
+        except Unreachable as e:
+            rt.report["interpreter"] = {"status": f"not checked: {e}", "retry": True}
         except BundleError as e:
             rt.report["interpreter"] = {"status": f"not checked: {e}"}
         pkgs = []
@@ -557,7 +578,7 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
             if p not in matched and p not in differ:
                 left.setdefault(kind_of(p, rt, index), []).append(p)
         if bytecode and left.get("bytecode"):
-            rt.report["bytecode"] = bytecode_headers(bytecode(left["bytecode"]), index)
+            rt.report["bytecode"] = dict(bytecode_headers(bytecode(left["bytecode"]), index), asked=len(left["bytecode"]))
         rt.report.update(root=rt.root, site=rt.site, pyver=rt.pyver, platform=rt.platform,
                          platform_assumed=rt.platform_assumed, packages=pkgs, files=len(paths),
                          identical=len(matched), differ=sorted(differ),
@@ -576,6 +597,30 @@ KINDS = {
     "runtime": "interpreter and standard library files, not checked",
 }
 LISTED = ("startup", "other")  # named one by one in the report
+
+
+def complete(rt):
+    """Whether every archive this runtime's check needed was reached in time."""
+    return not rt["interpreter"].get("retry") and not any(p.get("retry") for p in rt["packages"])
+
+
+def problems(report, index):
+    """{path: [what, sha1]} for each file the check holds against the bundle: one that differs from
+    upstream, a startup file or a cache that runs without its .py, and, when every archive was
+    reached, any other file no upstream archive put there. Without that last condition a package
+    that was never compared would have its files reported."""
+    out = {}
+    for rt in report["runtimes"]:
+        for p in rt["differ"]:
+            out[p] = ["differs from upstream", index.get(p)]
+        for p in rt["unaccounted"].get("startup", []):
+            out[p] = ["startup file from no upstream archive", index.get(p)]
+        for p in rt.get("bytecode", {}).get("unchecked_hash", []):
+            out[p] = ["cache that runs without checking its .py", index.get(p)]
+        if complete(rt):
+            for p in rt["unaccounted"].get("other", []):
+                out[p] = ["from no upstream archive", index.get(p)]
+    return out
 
 
 def counts(rt):

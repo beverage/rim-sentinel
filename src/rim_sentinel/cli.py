@@ -135,7 +135,7 @@ def scan(cfg, store, budget_s, limit=None, remote_db=None, fetcher=None):
         if not rows:
             break
         try:
-            say(cfg, pipeline.process(cfg, store, fetcher, scanner, rows[0], remote=remote_db))
+            say(cfg, pipeline.process(cfg, store, fetcher, scanner, rows[0], remote=remote_db, until=deadline))
         except LoginRefused as e:
             say(cfg, f"scan stopped: Steam refused the login ({e}); the queue waits for the next run")
             return n, False
@@ -298,6 +298,8 @@ def main(argv=None):
                 n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
                 if drained and store.counts().get("queued", 0) == 0:
                     about(cfg, store, args.budget_min * 60 - (time.time() - started), fetcher=fetcher)
+                for line in pipeline.retry_bundles(cfg, store, started + args.budget_min * 60):
+                    say(cfg, line)
                 sync(cfg, store, remote_db)
                 path = report.write(cfg, store, today())
                 say(cfg, f"run: scanned {n} versions in {time.time() - started:.0f} s; "

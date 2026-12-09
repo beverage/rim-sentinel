@@ -47,7 +47,10 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
      loading assemblies from bytes, registry, and the rest of the 26 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
-   An item seen for the first time is a baseline: only its alerts count.
+   An item seen for the first time is a baseline: only its alerts count. A version that ships a
+   Python interpreter is also compared with upstream, and raises a **bundle** alert for files
+   that differ from upstream or that no upstream archive put there, when the item's last check
+   did not already report them (see [Checking a bundled Python](#checking-a-bundled-python)).
 7. **Report.** Alerts are written to `alerts/` and handed to `ALERT_CMD` when one is set. Each
    run rewrites the day's digest in `reports/`.
 8. **Store.** Each finished version is sent to a `mods` schema in Supabase when one is set up
@@ -129,8 +132,9 @@ rim-sentinel status
 
 All data lives in one folder: `RIM_SENTINEL_DATA`, else `/dev/shm/rim-sentinel` where `/dev/shm`
 exists, else `~/.local/share/rim-sentinel`. It holds `state.sqlite`, `run.log`, `reports/`,
-`alerts/`, `flagged/` (the findings behind each event) and a work folder per version, deleted
-after each scan. `/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is
+`alerts/`, `flagged/` (the findings behind each event), `bundles/` and `upstream/` (bundle
+checks and the upstream file hashes they read) and a work folder per version, deleted after
+each scan. `/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is
 then compared with its last version there instead of starting over.
 
 Settings come from the environment, then `~/.config/rim-sentinel/env` (or the file
@@ -144,6 +148,7 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `SUPABASE_ENV` | none | another KEY=VALUE file to read those two from |
 | `LOGIN_GAP_S` | 10 | seconds between DepotDownloader logins |
 | `CAP_MB` | 400 | most code bytes fetched per version |
+| `BUNDLE_MIN` | 15 | most minutes one bundle check spends fetching from upstream; 0 turns the check off in runs |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
 
 ## Checking a bundled Python
@@ -199,6 +204,36 @@ while it downloads upstream archives, which for a large bundle takes minutes; a 
 starts meanwhile does nothing. `--bytecode` costs one more login and also holds the lock. Only a
 Windows interpreter can be checked so far.
 
+### In each run
+
+A run checks the bundle of every version it scans whose findings include a Python interpreter,
+not only the version that first shipped one: an update that edits a module inside the bundle
+gains no capability, so the capability comparison does not report it. The check reads the
+manifest the scan already listed and the `.pyc` headers from the files the scan already
+downloaded, so it costs no extra Steam login.
+
+Each item keeps a record, `bundles/ITEM.last.json`, of the files its checks have reported. A
+**bundle** alert lists the files a check finds that the record does not hold, or holds with
+another SHA-1: files that differ from upstream, startup files no upstream archive put there,
+unchecked-hash caches, and every other file no upstream archive put there. The alert file ends
+in `-bundle.md`, and the day's digest has a section for these alerts.
+
+A check stops fetching after `BUNDLE_MIN` minutes or at the end of the run's budget, whichever
+comes first. PyPI's release listing and python-build-standalone's checksum list are fetched on
+every check, so whatever is not compared by then waits for a later run; the archives already
+hashed are not downloaded again. A check that did not reach every archive it needed withholds
+the files no archive put there, since the packages it did not compare would show all their
+files that way. Its input (the manifest rows and the `.pyc` headers) is kept in
+`bundles/pending/`, and each later run checks it again after its scan, with no Steam login. A
+check that has not completed after 24 tries is dropped and listed in the day's digest, with what
+it could not compare. A check that raises an error is logged, kept and retried the same way, and
+costs the version nothing: the version is recorded before its bundle is checked, and the item's
+record is written after its alert, so an alert that failed is raised again by the retry.
+
+The log line for each check also says when an interpreter could not be compared (Python's own
+embeddable build has no `BUILD` file, for one), since its files are then counted apart and never
+alerted on, and how many `.pyc` caches the size cap kept from being read.
+
 ## The mods schema
 
 rim-sentinel can keep a record of every item and version it reads in Supabase, which also gives
@@ -225,7 +260,10 @@ send.
   the loader that reads it, which the scan flags in the assembly that holds it.
 - Scripts a mod ships (`.py`, `.js`, `.ps1` and the rest) are recorded by file name, not read. A
   script changed under the same name reads as no change, which is why shipping an interpreter
-  is an alert. The process check names an interpreter only when its name is written out in the
+  is an alert. A bundled Python is the exception: its files are compared with upstream on every
+  scanned version. A version that changes only files skipped by extension (`pyvenv.cfg`, say)
+  or beyond `CAP_MB` matches its predecessor's code, is carried, and is not checked. A `.pyc`
+  beyond `CAP_MB` is not downloaded, so its header is not read. The process check names an interpreter only when its name is written out in the
   code.
 - `Application.OpenURL` is a note, not a process call, though a file path passed to it opens
   through the OS.
