@@ -116,6 +116,9 @@ rim-sentinel poll [--since-hours 2]  queue versions uploaded since the checkpoin
 rim-sentinel scan [--budget-min M] [--limit N]
 rim-sentinel baseline --top N        queue the current version of the N most subscribed items
 rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
+rim-sentinel rescan ITEM...          scan each item's newest version again, after a rule change
+rim-sentinel bundle ITEM [--hcontent H] [--manifest FILE] [--build YYYYMMDD] [--bytecode]
+                                     compare a bundled Python with upstream (below)
 rim-sentinel sync                    send finished versions to Supabase
 rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
 rim-sentinel report [--day YYYY-MM-DD]
@@ -142,6 +145,59 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `LOGIN_GAP_S` | 10 | seconds between DepotDownloader logins |
 | `CAP_MB` | 400 | most code bytes fetched per version |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
+
+## Checking a bundled Python
+
+An alert for a bundled interpreter leaves thousands of files the scanner does not read.
+`rim-sentinel bundle ITEM` compares them with what upstream published, using only the SHA-1 the
+Steam manifest gives for each file, so nothing of the mod is downloaded. A runtime is found by
+its `python3XY.dll` or `lib/python3.X/os.py` (never one inside `site-packages` or inside another
+runtime's folder), or by a `site-packages` folder, and checked in two parts:
+
+- each package named by a `*.dist-info` or `*.egg-info` folder against its PyPI wheel for the
+  runtime's Python version and platform, or against its sdist when PyPI has no such wheel;
+- the interpreter and standard library against the python-build-standalone build named by the
+  runtime's `BUILD` file, whose date is found by hashing dates until one matches.
+
+The platform comes from the names of compiled extension modules (`.cp312-win_amd64.pyd`,
+`.cpython-312-x86_64-linux-gnu.so`). A Windows runtime with none is taken as x64, and its
+interpreter is then also compared with the 32-bit and ARM builds, keeping whichever matches. A
+package on a platform still unknown is not compared with its sdist when PyPI has only wheels
+built for named platforms, since its compiled files would all show as foreign.
+
+Each upstream archive is checked against the SHA-256 its index publishes, read in memory and
+never extracted; one over 300 MB, or one that unpacks to more than 4 GB, is left unchecked. Its file hashes are kept under `upstream/`
+in the data folder, so checking the same packages again downloads nothing. The result is
+printed and kept in `bundles/ITEM_MANIFEST.json`. Three lists in it are what to read: files that
+differ from upstream; startup files no upstream archive put there (`*.pth`, the embeddable
+build's `python3XY._pth`, `sitecustomize.py`, `usercustomize.py`), which Python reads when it
+starts and a `.pth` line beginning with `import` runs; and every other file no upstream archive
+put there.
+
+Some files never match an archive and are counted apart:
+
+- Bytecode caches (`__pycache__/*.pyc`). Python rewrites a cache, with its own folder's path
+  inside, whenever it runs from a folder other than the one the cache was compiled in, so a
+  bundle whose author ran it carries caches that differ from upstream's. `--bytecode` downloads
+  just those caches (a few MB) and reads each one's 16-byte header: a timestamp or checked-hash
+  cache is used only while it agrees with its `.py`, and one with no `.py` beside it is never
+  imported, but an unchecked-hash cache runs its own code whatever its `.py` says, so those
+  are listed.
+- Package records in `*.dist-info` (`RECORD`, `INSTALLER`, `METADATA`, licence files and other
+  text, and the same for a package built from source), which the installer writes. Code in such
+  a folder is listed instead.
+- Console launchers: an `.exe` or a file with no extension directly in `bin/` or `Scripts/`,
+  which the installer builds per entry point. Each one differs, so they stay unchecked; a mod
+  that runs one should be read by hand. Anything else in those folders is listed.
+- Markers harmless by content: empty files, uv's `EXTERNALLY-MANAGED` text, and a `BUILD` file
+  holding the date its hash gave.
+- Interpreter files, when no python-build-standalone build could be named for them: Python's
+  own embeddable build, for one, has no `BUILD` file.
+
+Without `--manifest`, the command logs in to Steam once for the manifest and holds the run lock
+while it downloads upstream archives, which for a large bundle takes minutes; a timer run that
+starts meanwhile does nothing. `--bytecode` costs one more login and also holds the lock. Only a
+Windows interpreter can be checked so far.
 
 ## The mods schema
 

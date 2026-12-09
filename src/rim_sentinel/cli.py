@@ -7,6 +7,11 @@
     rim-sentinel baseline --top N        queue the current version of the N most subscribed items
     rim-sentinel rescan ITEM...          queue each item's newest version to be scanned again
                                          (after a rule change), compared with the one before it
+    rim-sentinel bundle ITEM [--hcontent H] [--manifest FILE] [--build YYYYMMDD] [--bytecode]
+                                         compare the item's bundled Python with PyPI and
+                                         python-build-standalone, from Steam's manifest alone;
+                                         --bytecode also fetches the unmatched .pyc caches to
+                                         read their headers
     rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
     rim-sentinel sync                    send finished versions to the mods schema in Supabase
     rim-sentinel selftest                scan the canary mod; exit 3 unless it trips what it should
@@ -17,13 +22,16 @@
 import argparse
 import fcntl
 import json
+import re
+import shutil
 import sys
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
-from . import config, pipeline, remote, report, steam
-from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError
+from . import bundle, config, pipeline, remote, report, steam
+from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
 CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
@@ -161,6 +169,75 @@ def sync(cfg, store, remote_db):
         say(cfg, f"supabase: send stopped: {e}; {store.unsynced_count()} versions wait for a later run")
 
 
+def bundle_check(cfg, store, args):
+    """Print and keep the bundle check of one version; the manifest comes from Steam unless given."""
+    if not re.fullmatch(r"[0-9]+", args.item):
+        raise SystemExit(f"{args.item!r} is not a Workshop item id")
+    fetcher = None
+
+    def steam():  # one DepotDownloader, so its gap between logins holds across both calls
+        nonlocal fetcher
+        fetcher = fetcher or fetcher_for(cfg)
+        return fetcher
+
+    if args.manifest:
+        text = args.manifest.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"_([0-9]+)\.txt$", args.manifest.name)
+        h = args.hcontent or (m.group(1) if m else "unknown")
+    else:
+        row = None if args.hcontent else store.newest_done(args.item)
+        h = args.hcontent or (str(row["hcontent"]) if row else None)
+        if not h:
+            raise SystemExit(f"{args.item} is not in the watch; pass --hcontent")
+        if not re.fullmatch(r"[0-9]+", h):
+            raise SystemExit(f"{h!r} is not a manifest id")
+        work = cfg.data / "work" / f"bundle_{args.item}_{h}"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        try:
+            text = steam().manifest(h, work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    if args.bytecode and h == "unknown":
+        raise SystemExit("--bytecode needs the manifest id: pass --hcontent")
+
+    def headers(paths):
+        work = cfg.data / "work" / f"bundle_{args.item}_{h}_pyc"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        try:
+            steam().download(h, paths, work / "mod", work)
+            out = {}
+            for path in paths:
+                with open(work / "mod" / path, "rb") as f:
+                    out[path] = f.read(16)
+            return out
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    files = parse_manifest(text)
+    result = bundle.check(files, cache=cfg.data / "upstream", build=args.build,
+                          log=lambda msg: print(msg, file=sys.stderr, flush=True),
+                          bytecode=headers if args.bytecode else None)
+    out = cfg.data / "bundles" / f"{args.item}_{h}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=1, sort_keys=True))
+    print(bundle.render(args.item, h, result, {f.path: f.size for f in files}))
+    parts = [bundle.counts(rt) for rt in result["runtimes"]]
+    say(cfg, f"bundle: {args.item} {h}: "
+             + ("; ".join(f"{a} identical, {b} differ, {c} from no upstream archive" for a, b, c, _ in parts)
+                or "no bundled Python") + f"; {out}")
+    return 0
+
+
+def digits(n):
+    def check(s):
+        if not re.fullmatch(rf"[0-9]{{{n}}}" if n else r"[0-9]+", s):
+            raise argparse.ArgumentTypeError(f"{s!r}: expected {n or 'some'} digits")
+        return s
+    return check
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="rim-sentinel", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -178,6 +255,12 @@ def main(argv=None):
     a.add_argument("--limit", type=int)
     rs = sub.add_parser("rescan")
     rs.add_argument("items", nargs="+")
+    bu = sub.add_parser("bundle")
+    bu.add_argument("item")
+    bu.add_argument("--hcontent", type=digits(0))
+    bu.add_argument("--manifest", type=Path, help="a DepotDownloader -manifest-only listing; no Steam login")
+    bu.add_argument("--build", type=digits(8), help="python-build-standalone build date, if the BUILD file's hash names none")
+    bu.add_argument("--bytecode", action="store_true", help="fetch the unmatched .pyc caches and read their headers")
     sub.add_parser("sync")
     sub.add_parser("selftest")
     rp = sub.add_parser("report")
@@ -194,7 +277,7 @@ def main(argv=None):
         return 0 if ok else 3
 
     with lock(cfg.data / "run.lock") as held:
-        if not held and args.cmd != "status" and args.cmd != "report":
+        if not held and args.cmd not in ("status", "report") and not (args.cmd == "bundle" and args.manifest and not args.bytecode):
             print("another rim-sentinel command holds the lock; nothing done")
             return 0
         store = Store(cfg.db)
@@ -242,6 +325,8 @@ def main(argv=None):
                 for item_id in args.items:
                     h = store.rescan(item_id, now)
                     say(cfg, f"rescan: {item_id} {h} queued" if h else f"rescan: {item_id} has no finished version")
+            elif args.cmd == "bundle":
+                return bundle_check(cfg, store, args)
             elif args.cmd == "report":
                 print(report.write(cfg, store, args.day or today()))
             elif args.cmd == "status":
