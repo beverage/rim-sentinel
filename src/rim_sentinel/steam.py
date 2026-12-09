@@ -4,6 +4,10 @@ IPublishedFileService/QueryFiles with query_type 21 lists items by last update, 
 but only roughly: an item can sit a few places out of order. So a poll reads back past its
 checkpoint by a margin and stops at the first page that is entirely older than that.
 
+That listing leaves out every item never updated since it was published, which is most new
+mods: its newest 300 held none on 2026-12-09, while the newest 300 by publication date held 199.
+So a poll also reads query_type 1, by publication date, back to the same floor.
+
 A version is the item's hcontent_file, the id of its depot manifest. A new value is a new
 upload, whatever the item's title or change notes say.
 """
@@ -17,6 +21,7 @@ import urllib.request
 APPID = 294100
 QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
 BY_LAST_UPDATE = 21
+BY_PUBLICATION = 1
 BY_SUBSCRIPTIONS = 9
 
 
@@ -80,24 +85,29 @@ def query(key, query_type, cursor, per_page=100, get=http_get):
 
 
 def recent(key, since, margin=3600, max_pages=60, get=http_get):
-    """Items updated at or after since - margin, one record per item (its newest)."""
+    """Items published or updated at or after since - margin, one record per item (its newest).
+
+    Returns the items and the number of pages read from both listings."""
     floor = since - margin
-    out, cursor, pages = {}, "*", 0
-    while pages < max_pages:
-        items, nxt, _ = query(key, BY_LAST_UPDATE, cursor, get=get)
-        pages += 1
-        if not items:
-            break
-        for it in items:
-            if it["time_updated"] >= floor:
-                old = out.get(it["id"])
-                if old is None or it["time_updated"] >= old["time_updated"]:
-                    out[it["id"]] = it
-        if all(it["time_updated"] < floor for it in items):
-            break
-        if not nxt or nxt == cursor:
-            break
-        cursor = nxt
+    out, pages = {}, 0
+    for query_type, field in ((BY_LAST_UPDATE, "time_updated"), (BY_PUBLICATION, "time_created")):
+        cursor, read = "*", 0
+        while read < max_pages:
+            items, nxt, _ = query(key, query_type, cursor, get=get)
+            read += 1
+            if not items:
+                break
+            for it in items:
+                if it[field] >= floor:
+                    old = out.get(it["id"])
+                    if old is None or it["time_updated"] >= old["time_updated"]:
+                        out[it["id"]] = it
+            if all(it[field] < floor for it in items):
+                break
+            if not nxt or nxt == cursor:
+                break
+            cursor = nxt
+        pages += read
     return list(out.values()), pages
 
 

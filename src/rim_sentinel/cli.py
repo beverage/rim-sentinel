@@ -91,8 +91,8 @@ def poll(cfg, store, since_hours=2.0, margin=3600, now=None):
         if store.enqueue(it, why, now):
             added[why] += 1
     store.put("checkpoint", newest)
-    return (f"poll: {pages} pages, {len(items)} items updated since {pipeline.utc(since - margin)}; queued "
-            f"{added['update']} updates, {added['new']} new items, {added['first-seen']} first seen; "
+    return (f"poll: {pages} pages, {len(items)} items published or updated since {pipeline.utc(since - margin)}; "
+            f"queued {added['update']} updates, {added['new']} new items, {added['first-seen']} first seen; "
             f"{skipped} not scannable")
 
 

@@ -14,7 +14,9 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
 ## What a version goes through
 
 1. **Poll.** `IPublishedFileService/QueryFiles` lists items by last update. The order is only
-   rough, so each poll reads back an hour past its checkpoint. A version is the item's
+   rough, so each poll reads back an hour past its checkpoint. That listing leaves out any item
+   not updated since it was published, so each poll also reads the listing by publication date
+   to the same point, which is how new mods are found. A version is the item's
    `hcontent_file`, the id of its depot manifest: a new value is a new upload.
 2. **List.** [DepotDownloader](https://github.com/SteamRE/DepotDownloader) fetches the version's
    file list (path, size, SHA-1) with an anonymous Steam login, without the content.

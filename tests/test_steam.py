@@ -10,18 +10,22 @@ def raw(i, updated, created=0, hcontent=None, file_type=0):
 
 
 class FakeSteam:
-    """Pages of QueryFiles results, served by cursor; records every cursor asked for."""
+    """Pages of QueryFiles results per listing, served by cursor; records every cursor asked for.
 
-    def __init__(self, pages):
-        self.pages, self.asked = pages, []
+    pages is the by-last-update listing, published the by-publication one (empty unless given)."""
+
+    def __init__(self, pages, published=None):
+        self.pages = {steam.BY_LAST_UPDATE: pages, steam.BY_PUBLICATION: published or [[]]}
+        self.asked = {steam.BY_LAST_UPDATE: [], steam.BY_PUBLICATION: []}
 
     def __call__(self, url):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        cur = q["cursor"][0]
-        self.asked.append(cur)
+        qt, cur = int(q["query_type"][0]), q["cursor"][0]
+        self.asked[qt].append(cur)
+        pages = self.pages[qt]
         i = 0 if cur == "*" else int(cur)
-        nxt = str(i + 1) if i + 1 < len(self.pages) else None
-        return {"response": {"publishedfiledetails": self.pages[i], "next_cursor": nxt, "total": 999}}
+        nxt = str(i + 1) if i + 1 < len(pages) else None
+        return {"response": {"publishedfiledetails": pages[i], "next_cursor": nxt, "total": 999}}
 
 
 def test_recent_reads_past_rough_order_and_stops_on_an_all_old_page():
@@ -34,13 +38,28 @@ def test_recent_reads_past_rough_order_and_stops_on_an_all_old_page():
     fake = FakeSteam(pages)
     items, n = steam.recent("k", since=900, margin=400, get=fake)
     assert sorted(int(i["id"]) for i in items) == [1, 2, 4]
-    assert n == 3 and fake.asked == ["*", "1", "2"]
+    assert n == 4 and fake.asked[steam.BY_LAST_UPDATE] == ["*", "1", "2"]
 
 
 def test_recent_keeps_the_newest_record_of_an_item_listed_twice():
     fake = FakeSteam([[raw(1, 1000, hcontent="new"), raw(1, 950, hcontent="old")], [raw(2, 10)]])
     items, _ = steam.recent("k", since=900, margin=0, get=fake)
     assert [(i["id"], i["hcontent"]) for i in items] == [("1", "new")]
+
+
+def test_recent_finds_new_items_the_last_update_listing_leaves_out():
+    # Steam's by-last-update listing never shows an item that has not been updated since it was
+    # published, so 5 and 6 reach the poll only through the by-publication listing.
+    updated = [[raw(1, 1000, created=100), raw(2, 950, created=920)], [raw(3, 10)]]
+    published = [
+        [raw(5, 990, created=990), raw(2, 950, created=920), raw(6, 700, created=700)],
+        [raw(7, 200, created=200), raw(8, 150, created=150)],   # all published before the floor
+        [raw(9, 999, created=999)],                             # never read
+    ]
+    fake = FakeSteam(updated, published)
+    items, n = steam.recent("k", since=900, margin=300, get=fake)
+    assert sorted(int(i["id"]) for i in items) == [1, 2, 5, 6]
+    assert fake.asked[steam.BY_PUBLICATION] == ["*", "1"] and n == 4
 
 
 def test_scannable_drops_collections_and_empty_content():
