@@ -96,6 +96,19 @@ def test_upload_keys_do_not_count_against_a_profile_made_before_them():
     assert profile.diff(cur, profile.build([], ["a.dll"]))["review"] == []
 
 
+def test_an_alert_counts_against_a_profile_made_before_its_rule():
+    # Alerts count on first sight, so a profile from an older rule set does not hide one, and a
+    # process call it held at review is reported now that process calls are alerts.
+    prev = {"keys": {"process|System.Diagnostics.Process": "review"}, "asm": ["a.dll"]}
+    cur = profile.build([f("alert", "process", "System.Diagnostics.Process::Start"),
+                         f("alert", "bundled-interpreter", "Python interpreter",
+                           file="LocalEngine/runtime/python.exe")], ["a.dll", "python.exe"])
+    assert profile.key_of(f("alert", "bundled-interpreter", "Python interpreter", file="x/python.exe")) == \
+        "bundled-interpreter|Python interpreter|python.exe"
+    d = profile.diff(prev, cur)
+    assert d["alert"] == ["bundled-interpreter|Python interpreter|python.exe", "process|System.Diagnostics.Process"]
+
+
 def test_samples_name_method_strings_and_file():
     fs = [f("review", "network", "System.Net.WebClient::DownloadData", where="X::Y", context="http://a | b")]
     s = profile.samples(fs, ["network|System.Net.WebClient"])

@@ -38,12 +38,13 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    and starts posting with it is then a gain. A key class added by a later rule set is not
    counted as gained against a version scanned before it existed.
    A version raises:
-   - an **alert** for an alert-tier key it gained, or holds on first sight: a shell command next
-     to a process call, a webhook URL, browser or Discord token paths, Windows DPAPI, an
-     executable named as an image or text file;
+   - an **alert** for an alert-tier key it gained, or holds on first sight: any process call
+     (starting, killing or listing processes, directly or through P/Invoke), a bundled
+     interpreter (Python, Node.js, Java, Perl, Ruby, PHP), a webhook URL, browser or Discord
+     token paths, Windows DPAPI, an executable named as an image or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
-   - **gain** for review-tier keys the last version lacked (network, process, native code,
-     loading assemblies from bytes, registry, and the rest of the 25 alert and review classes);
+   - **gain** for review-tier keys the last version lacked (network, sending data, native code,
+     loading assemblies from bytes, registry, and the rest of the 26 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
    An item seen for the first time is a baseline: only its alerts count.
@@ -54,8 +55,8 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
 
 Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
 flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
-a fake ELF and a PowerShell script. The run stops with an alert unless the canary trips all 25
-alert and review classes.
+a fake ELF, a fake Python binary and a PowerShell script. The run stops with an alert unless the
+canary trips all 26 alert and review classes.
 
 ## Why updates are compared, not judged alone
 
@@ -71,8 +72,14 @@ Sending data is rarer than using the network. Of the 26 installed mods with netw
 send data out, and 2 read local files and send them from one method: a profiler uploading its
 report and a troubleshooting log publisher.
 
-Outside the canary, the alert tier held one of our own test builds and one library feature (the
-Lua interpreter MoonSharp's `os.execute`). That is quiet enough to act on every alert.
+Every process call is an alert, because any other check can be routed around through a program
+the mod starts. In the same installed mods that puts 19 in the alert tier, 7 of them only in
+copies the game never loads (a `Source/bin` build, a bundled library). Most open a folder, a file
+or a web page, or restart the game; the rest are development tools, a multiplayer host process
+and the Lua interpreter MoonSharp's `os.execute`. A mod alerts on first sight and then only for a
+new kind of process call. Older Harmony builds (2.0 to 2.2) run one system command to learn the
+OS; every copy of them in these mods matched an official NuGet build, so they are known
+libraries and raise nothing.
 
 ## Running it
 
@@ -160,6 +167,12 @@ send.
 
 - Files skipped by extension are never read. A payload hidden in a `.png` is found only through
   the loader that reads it, which the scan flags in the assembly that holds it.
+- Scripts a mod ships (`.py`, `.js`, `.ps1` and the rest) are recorded by file name, not read. A
+  script changed under the same name reads as no change, which is why shipping an interpreter
+  is an alert. The process check names an interpreter only when its name is written out in the
+  code.
+- `Application.OpenURL` is a note, not a process call, though a file path passed to it opens
+  through the OS.
 - Renaming alone does not trip the obfuscation check: obfuscators are found by the marker types
   they leave.
 - Steam limits logins per address. A version costs one or two anonymous logins, spaced

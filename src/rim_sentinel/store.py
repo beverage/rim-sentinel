@@ -67,6 +67,20 @@ class Store:
                 (it["id"], it["hcontent"], it["time_updated"], it["file_size"], why, now))
             return cur.rowcount == 1
 
+    def rescan(self, item_id, now):
+        """Queue the item's newest finished version again, to be scanned whatever its code. Returns
+        its hcontent, or None when the item has no finished version."""
+        with self.db:
+            row = self.db.execute(
+                "SELECT hcontent FROM versions WHERE id=? AND status IN ('scanned','carried')"
+                " ORDER BY time_updated DESC, done DESC LIMIT 1", (item_id,)).fetchone()
+            if row is None:
+                return None
+            self.db.execute(
+                "UPDATE versions SET status='queued', why='rescan', queued=?, tries=0, error=NULL"
+                " WHERE id=? AND hcontent=?", (now, item_id, row["hcontent"]))
+            return row["hcontent"]
+
     def queued(self, limit=None, now=None, retry_after=900):
         """Queued versions, most subscribed first; one that just failed waits retry_after seconds."""
         sql = ("SELECT v.*, i.title, i.subs FROM versions v JOIN items i USING(id) WHERE v.status='queued'"

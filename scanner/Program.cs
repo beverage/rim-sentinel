@@ -181,6 +181,25 @@ sealed class Scanner
         ".sh", ".py", ".lnk", ".scr", ".msi", ".jar", ".apk", ".reg", ".applescript", ".scpt",
     };
     static readonly HashSet<string> ArchiveExt = new() { ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2" };
+    // A general-purpose interpreter's executable or runtime library. A mod that ships one gives
+    // every other mod a way to run code this scanner does not read.
+    static readonly Regex Interpreter = new(
+        @"^(?:(python[\d.]*w?(?:\.exe)?|python\d+\.dll|libpython[\d.]+\.(?:so[\d.]*|dylib))" +
+        @"|(node(?:\.exe)?|libnode\.(?:dll|dylib|so[\d.]*))" +
+        @"|(javaw?(?:\.exe)?|jvm\.dll|libjvm\.(?:so|dylib))" +
+        @"|(perl[\d.]*(?:\.exe)?|perl5\d+\.dll)" +
+        @"|(ruby(?:\.exe)?|[\w-]*ruby\d+\.dll|libruby[\d.]*\.(?:so[\d.]*|dylib))" +
+        @"|(php(?:-cgi|-win)?(?:\.exe)?|php\d(?:ts)?\.dll))$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly string[] Languages = { "Python", "Node.js", "Java", "Perl", "Ruby", "PHP" };
+
+    static Finding BundledInterpreter(string path, string kind)
+    {
+        var m = Interpreter.Match(Path.GetFileName(path));
+        if (!m.Success) return null;
+        int g = Enumerable.Range(1, Languages.Length).First(i => m.Groups[i].Success);
+        return new Finding("alert", "bundled-interpreter", $"{Languages[g - 1]} interpreter", null, kind);
+    }
 
     public IEnumerable<Finding> ScanFile(string path)
     {
@@ -208,6 +227,7 @@ sealed class Scanner
             bool managed = false;
             try { using var r = new PEReader(ImmutableArray.Create(bytes)); managed = r.HasMetadata; }
             catch (BadImageFormatException) { }
+            if (BundledInterpreter(path, managed ? "managed (.NET)" : "native Windows") is { } interp) yield return interp;
             if (BackupExt.IsMatch(path))
                 yield return new Finding("note", "backup-binary", $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
             else if (DataExt.Contains(ext))
@@ -223,6 +243,7 @@ sealed class Scanner
         if (elf || macho)
         {
             var kind = elf ? "ELF (Linux)" : "Mach-O (macOS)";
+            if (BundledInterpreter(path, kind) is { } interp) yield return interp;
             yield return DataExt.Contains(ext)
                 ? new Finding("alert", "disguised-binary", $"{kind} binary named {ext}", null, null)
                 : new Finding("review", "native-binary", NativeExt.Contains(ext) ? $"{kind} binary" : $"{kind} binary named {ext}", null, null);
@@ -298,6 +319,7 @@ static class AssemblyScan
                 var module = md.GetString(md.GetModuleReference(imp.Module).Name);
                 var entry = imp.Name.IsNil ? md.GetString(m.Name) : md.GetString(imp.Name);
                 Add("review", "native", $"P/Invoke {module}!{entry}", where, null);
+                if (Rules.NativeProcess.IsMatch(entry)) Add("alert", "process", $"P/Invoke {module}!{entry}", where, null);
             }
             if (m.RelativeVirtualAddress == 0) continue;
 
@@ -520,10 +542,12 @@ static class Rules
         else if (!t.StartsWith("RimWorld.") && !t.StartsWith("Verse.") && NetName.IsMatch(last)) yield return ("review", "network");
         if (Sends(type, member)) yield return ("review", "network-upload");
 
+        // Starting, killing or listing processes: an alert on its own, since a mod has little
+        // reason to and every other check can be routed around through a process it starts.
         if (t == "System.Diagnostics.Process")
             yield return member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetProcessById" or "set_StartInfo"
-                ? ("review", "process") : ("note", "process-info");
-        if (t == "System.Diagnostics.ProcessStartInfo") yield return ("review", "process");
+                ? ("alert", "process") : ("note", "process-info");
+        if (t == "System.Diagnostics.ProcessStartInfo") yield return ("alert", "process");
 
         if (t == "System.Runtime.InteropServices.Marshal")
             yield return member == "GetDelegateForFunctionPointer" ? ("review", "native") : ("note", "interop");
@@ -596,8 +620,14 @@ static class Rules
     }
 
     public static readonly Regex Shell = new(
-        @"powershell|\bcmd(\.exe)?\s+/[ck]\b|/bin/(ba|z)?sh\b|\bbash\s+-c\b|\bcurl\s+-|\bwget\s+http|chmod\s+\+?[0-7x]|osascript|schtasks|LaunchAgents|crontab|\breg(\.exe)?\s+add\b|certutil|bitsadmin|mshta|rundll32|regsvr32|xattr\s+-d",
+        @"powershell|\bcmd(\.exe)?\s+/[ck]\b|/bin/(ba|z)?sh\b|\bbash\s+-c\b|\bcurl\s+-|\bwget\s+http|chmod\s+\+?[0-7x]|osascript|schtasks|LaunchAgents|crontab|\breg(\.exe)?\s+add\b|certutil|bitsadmin|mshta|rundll32|regsvr32|xattr\s+-d" +
+        @"|\bpython[\d.]*w?(\.exe)?\s+-[cm]\b|\bpython[\d.]*w?\.exe\b|\bnode(\.exe)?\s+-e\b|\bnode\.exe\b|\bjavaw?(\.exe)?\s+-jar\b|\bjavaw?\.exe\b" +
+        @"|\bperl(\.exe)?\s+-e\b|\bruby(\.exe)?\s+-e\b|\bphp(\.exe)?\s+-r\b|\b[cw]script(\.exe)?\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Native entry points that start a process: Win32, the C runtime, POSIX.
+    public static readonly Regex NativeProcess = new(
+        @"^(CreateProcess\w*|ShellExecute\w*|WinExec|_?w?system|_?w?popen|_?w?spawn\w*|_?w?exec[lv]\w*|posix_spawn\w*|v?fork)$",
+        RegexOptions.Compiled);
     static readonly Regex Exfil = new(@"discord(app)?\.com/api/webhooks|api\.telegram\.org/bot|hooks\.slack\.com/services", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SecretPath = new(
         @"Local Storage[\\/]leveldb|Login Data|Web Data|[\\/]Cookies\b|wallet\.dat|\bssfn|loginusers\.vdf|[\\/]\.ssh\b|\bid_rsa\b|tdata[\\/]|keychain-db|\bMetaMask\b|\bExodus[\\/]|Electrum[\\/]wallets",

@@ -38,8 +38,15 @@ namespace ModScanCanary
         // process, escalated to alert by the shell string in the same method
         static void Shell() => Process.Start("cmd.exe", "/c echo canary");
 
-        // process (review)
+        // process, on its own
         static void OpenFolder(string path) => Process.Start(path);
+
+        // process, with an interpreter in the same method
+        static void RunPython() => Process.Start("python.exe", "-c \"print('canary')\"");
+
+        // process through P/Invoke
+        [DllImport("kernel32", EntryPoint = "CreateProcessW")]
+        static extern bool CreateProcess(IntPtr app, IntPtr cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, IntPtr dir, IntPtr si, IntPtr pi);
 
         // load-bytes (alert) and load-file (review)
         static void LoadBytes(byte[] b) => Assembly.Load(b);

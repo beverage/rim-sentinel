@@ -97,6 +97,28 @@ def test_baseline_then_texture_update_then_a_hijack(env):
     assert not (cfg.data / "work" / "42_h3").exists()
 
 
+def test_a_rescan_reads_carried_code_again_and_reports_what_the_new_rules_raise(env):
+    cfg, store, fetcher, scanner = env
+    dll = ("1.6/Assemblies/Foo.dll", 4096, "a" * 40)
+    fetcher.versions = {"h1": [dll], "h2": [dll]}
+    start = {"Tier": "review", "Class": "process", "What": "System.Diagnostics.Process::Start", "Where": "A::Open",
+             "Context": None, "File": "1.6/Assemblies/Foo.dll"}
+    scanner.by_version = {"h1": [start]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    store.enqueue(item("h2", 200), "update", 2000)
+    assert "code unchanged" in run_one(cfg, store, fetcher, scanner, 2001)
+
+    # The rules change: the same call is now an alert. A rescan reads h2's code again.
+    scanner.by_version = {"h2": [dict(start, Tier="alert")]}
+    assert store.rescan("42", 3000) == "h2" and store.rescan("7", 3000) is None
+    msg = run_one(cfg, store, fetcher, scanner, 3001)
+    assert "vs h1" in msg and "alert" in msg
+    assert fetcher.downloads[-1] == ("h2", ["1.6/Assemblies/Foo.dll"])
+    alerts = list((cfg.data / "alerts").glob("*.md"))
+    assert len(alerts) == 1 and "Process" in alerts[0].read_text()
+
+
 def test_a_failing_version_waits_and_gives_up_after_three_tries(env):
     cfg, store, fetcher, scanner = env
     fetcher.fail_manifest = {"h1"}

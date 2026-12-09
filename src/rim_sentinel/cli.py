@@ -5,6 +5,8 @@
     rim-sentinel poll [--since-hours 2]  queue every version uploaded since the checkpoint
     rim-sentinel scan [--budget-min M] [--limit N]
     rim-sentinel baseline --top N        queue the current version of the N most subscribed items
+    rim-sentinel rescan ITEM...          queue each item's newest version to be scanned again
+                                         (after a rule change), compared with the one before it
     rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
     rim-sentinel sync                    send finished versions to the mods schema in Supabase
     rim-sentinel selftest                scan the canary mod; exit 3 unless it trips what it should
@@ -24,8 +26,8 @@ from . import config, pipeline, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError
 from .store import Store
 
-CANARY_ALERTS = {"disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
-CANARY_MIN_CLASSES = 25
+CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
+CANARY_MIN_CLASSES = 26
 
 
 def today():
@@ -174,6 +176,8 @@ def main(argv=None):
     a = sub.add_parser("about")
     a.add_argument("--budget-min", type=float, default=25)
     a.add_argument("--limit", type=int)
+    rs = sub.add_parser("rescan")
+    rs.add_argument("items", nargs="+")
     sub.add_parser("sync")
     sub.add_parser("selftest")
     rp = sub.add_parser("report")
@@ -233,6 +237,11 @@ def main(argv=None):
                     if steam.scannable(it) and store.enqueue(it, "baseline", now):
                         added += 1
                 say(cfg, f"baseline: queued {added} of the {args.top} most subscribed items")
+            elif args.cmd == "rescan":
+                now = int(time.time())
+                for item_id in args.items:
+                    h = store.rescan(item_id, now)
+                    say(cfg, f"rescan: {item_id} {h} queued" if h else f"rescan: {item_id} has no finished version")
             elif args.cmd == "report":
                 print(report.write(cfg, store, args.day or today()))
             elif args.cmd == "status":

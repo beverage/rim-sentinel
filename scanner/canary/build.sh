@@ -37,4 +37,6 @@ cp "$here/bin/out/ModScanCanary.dll" "$out/Gated/Assemblies/ModScanCanary.dll"
 cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disguised-binary
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/native/libhelper.so"  # native-binary
 echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file
+mkdir -p "$out/engine/bin"
+{ printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/engine/bin/python3"     # bundled-interpreter
 echo "canary mod at $out"

@@ -109,7 +109,8 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None):
             "about_sha1": about_file.sha1 if about_file else None,
         }
 
-        code_same = prev is not None and prev["code_digest"] == digest
+        # A rescan reads the code again even when it matches the last version's.
+        code_same = prev is not None and prev["code_digest"] == digest and row["why"] != "rescan"
         about_same = (prev is not None and about_file is not None and prev.get("about") is not None
                       and prev.get("about_sha1") == about_file.sha1)
         about_big = about_file is not None and about_file.size > about_xml.MAX_BYTES
