@@ -11,7 +11,7 @@ mkdir -p "$here/gen"
 head -c 65536 /dev/urandom > "$here/gen/blob.bin"
 { printf 'MZ'; head -c 4094 /dev/urandom; } > "$here/gen/payload.bin"
 
-dotnet build "$here/Canary.csproj" -c Release -o "$here/bin/out" -nologo -v:q >/dev/null
+dotnet build "$here/Canary.csproj" -c Release -o "$here/bin/out" -nologo -v:q
 
 rm -rf "$out"
 mkdir -p "$out/About" "$out/Gated/Assemblies" "$out/Textures" "$out/native" "$out/tools"
@@ -35,7 +35,7 @@ cat > "$out/LoadFolders.xml" <<'XML'
 XML
 cp "$here/bin/out/ModScanCanary.dll" "$out/Gated/Assemblies/ModScanCanary.dll"
 # Malformed assemblies the scan must read past, reporting each as unreadable.
-dotnet run --project "$here/crafted" -c Release --verbosity quiet -- "$out/crafted" >/dev/null
+dotnet run --project "$here/crafted" -c Release --verbosity quiet -- "$out/crafted"
 cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disguised-binary
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/native/libhelper.so"  # native-binary
 echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file
@@ -45,7 +45,7 @@ mkdir -p "$out/engine/pwsh"
 cp "$here/bin/out/ScriptHostStubs.dll" "$out/engine/pwsh/System.Management.Automation.dll"  # bundled-interpreter (PowerShell SDK)
 # A zip the scan opens (src/rim_sentinel/archives.py): a stand-in Python runtime (bundled-interpreter
 # inside a zip) and an entry whose name climbs out of the archive (archive).
-python3 -I - "$out/engine/packed.zip" <<'PY'
+"${PYTHON:-python3}" -I - "$out/engine/packed.zip" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("_engine/python311.dll", b"MZ" + bytes(62))
@@ -55,7 +55,7 @@ PY
 # A script whose text names a mining pool, saved as UTF-16 without a byte order mark (mining from
 # a script's text), and a PyInstaller app holding an interpreter and a module that names a miner
 # (bundled-interpreter and mining from what archives.py lays out of it).
-python3 -I - "$out" "$here/../../src" <<'PY'
+"${PYTHON:-python3}" -I - "$out" "$here/../../src" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[2])
 from rim_sentinel import frozen
