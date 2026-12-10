@@ -103,6 +103,10 @@ CANARY_AT = {
     ("open-url", "Crafted.NearLimit::Call"),
 }
 CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help"), ("process", "Crafted.NearLimit::Call")}
+# A poll with no checkpoint starts this many hours back, and every poll also reads the
+# POLL_MARGIN_S before where it starts, which overlaps the poll before it.
+POLL_HOURS = 2.0
+POLL_MARGIN_S = 3600
 # A run with no local checkpoint reads back at most this far, whatever Supabase says.
 MAX_RESUME_S = 30 * 86400
 # How often a run compares Steam's current versions with Supabase's newest (and after a reboot).
@@ -202,7 +206,7 @@ def resume_point(cfg, store, sentinel_db, now, since_hours):
     return int(now - since_hours * 3600), "default"
 
 
-def poll(cfg, store, since_hours=2.0, margin=3600, now=None, sentinel_db=None, info=None):
+def poll(cfg, store, since_hours=POLL_HOURS, margin=POLL_MARGIN_S, now=None, sentinel_db=None, info=None):
     """Queue what the listing shows since the checkpoint. With `info`, a dict, also sets what a
     run record keeps: covered_from, covered_to, resumed_from, queued."""
     if not cfg.api_key:
@@ -233,6 +237,28 @@ def poll(cfg, store, since_hours=2.0, margin=3600, now=None, sentinel_db=None, i
     return (f"poll: {pages} pages, {len(items)} items published or updated since {pipeline.utc(since - margin)} "
             f"(checkpoint: {source}); queued {added['update']} updates, {added['new']} new items, "
             f"{added['first-seen']} first seen; {skipped} not scannable{short}")
+
+
+def status_lines(cfg, store, held):
+    """What `rim-sentinel status` prints. Without Supabase settings it says nothing is sent, rather
+    than counting rows as waiting for a Supabase that is not there."""
+    supabase = bool(cfg.supabase_url and cfg.supabase_key)
+    cp = store.get("checkpoint")
+    first = f"the first poll reads the last {POLL_HOURS + POLL_MARGIN_S / 3600:g} hours"
+    if supabase:
+        first += (", or starts where the newest run recorded in Supabase ends, "
+                  f"at most {MAX_RESUME_S // 86400} days back")
+    lines = [f"data: {cfg.data}",
+             f"checkpoint: {pipeline.utc(int(cp)) if cp else f'none ({first})'}",
+             f"versions: {json.dumps(store.counts(), sort_keys=True)}"]
+    if supabase:
+        lines.append(f"not yet in Supabase: {store.unsynced_count()} versions, {store.unsynced_item_count()} items, "
+                     f"{store.unsynced_event_count()} events, {store.unsynced_run_count()} run records")
+    else:
+        lines.append("Supabase: not set up (SUPABASE_URL, SUPABASE_SECRET_KEY); nothing is sent to it")
+    lines.append(f"About.xml still to read: {len(store.missing_about(100000))}")
+    lines.append(f"lock: {'free' if held else 'held by a running command'}")
+    return lines
 
 
 def reconcile(cfg, store, remote_db, now, force=False):
@@ -496,7 +522,7 @@ def main(argv=None):
     r = sub.add_parser("run")
     r.add_argument("--budget-min", type=float, default=25)
     p = sub.add_parser("poll")
-    p.add_argument("--since-hours", type=float, default=2)
+    p.add_argument("--since-hours", type=float, default=POLL_HOURS)
     sub.add_parser("reconcile")
     s = sub.add_parser("scan")
     s.add_argument("--budget-min", type=float, default=25)
@@ -574,14 +600,7 @@ def main(argv=None):
             elif args.cmd == "report":
                 print(report.write(cfg, store, args.day or today()))
             elif args.cmd == "status":
-                cp = store.get("checkpoint")
-                print(f"data: {cfg.data}")
-                print(f"checkpoint: {pipeline.utc(int(cp)) if cp else 'none (first poll reads 2 hours back)'}")
-                print(f"versions: {json.dumps(store.counts(), sort_keys=True)}")
-                print(f"not yet in Supabase: {store.unsynced_count()} versions, {store.unsynced_item_count()} items, "
-                      f"{store.unsynced_event_count()} events; "
-                      f"About.xml still to read: {len(store.missing_about(100000))}")
-                print(f"lock: {'free' if held else 'held by a running command'}")
+                print("\n".join(status_lines(cfg, store, held)))
         finally:
             store.close()
     return 0

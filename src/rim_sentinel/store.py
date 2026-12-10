@@ -221,6 +221,9 @@ class Store:
     def unsynced_runs(self, limit):
         return self.db.execute("SELECT * FROM runs WHERE synced=0 ORDER BY n LIMIT ?", (limit,)).fetchall()
 
+    def unsynced_run_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM runs WHERE synced=0").fetchone()[0]
+
     def mark_runs_synced(self, ns):
         with self.db:
             self.db.executemany("UPDATE runs SET synced=1 WHERE n=?", [(n,) for n in ns])

@@ -224,10 +224,12 @@ python3 -m rim_sentinel baseline --top 200    # optional, see below
 python3 -m rim_sentinel run
 ```
 
-The first poll reads the last 2 hours of uploads. With Supabase set up, a poll that finds no
-checkpoint in local state (as after a reboot clears a folder in memory) starts where the newest run record
-there ends instead, at most 30 days back, and that run also compares each item's current version
-on Steam with the newest one Supabase holds and queues any that differ (see
+The first poll reads the last 3 hours of uploads: it starts 2 hours back, and every poll also
+reads the hour before where it starts, which overlaps the poll before it. With Supabase set up,
+a poll that finds no checkpoint in local state (as after a reboot clears a folder in memory)
+starts where the newest run record there ends instead, at most 30 days back, and that run also
+compares each item's current version on Steam with the newest one Supabase holds and queues any
+that differ (see
 [The sentinel schema](#the-sentinel-schema)). An item rim-sentinel has not seen before is a
 baseline (step 7 above), so the first update it sees after that is the first one compared in
 full. `baseline --top 200` queues the current version of the 200 most subscribed items, so their
