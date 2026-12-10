@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build everything rim-sentinel runs into build/: the scanner, the canary mod it tests itself
-# on, and DepotDownloader. Needs the .NET 9 SDK, Python 3.11 or later for the canary (python3, or
+# on, and DepotDownloader. Needs the .NET 10 SDK, Python 3.11 or later for the canary (python3, or
 # the one PYTHON names), unzip, and curl
 # when the DepotDownloader zip has to be fetched. The canary targets net472 through Microsoft's
 # reference-assembly packages, which the SDK restores.
@@ -8,7 +8,7 @@
 #   deploy/build.sh [path/to/DepotDownloader-framework.zip]
 #
 # DepotDownloader is SteamRE's open-source Steam content downloader. Its framework build runs on
-# any machine with the .NET 9 runtime. Without a zip given or already in build/, the pinned
+# any machine with the .NET 9 runtime or later. Without a zip given or already in build/, the pinned
 # version is fetched from its GitHub release. Either way the zip is checked against the hash
 # pinned below; a new version means a new pin.
 set -euo pipefail

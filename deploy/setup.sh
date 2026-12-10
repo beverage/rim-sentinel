@@ -13,7 +13,7 @@
 #
 # Run it again after a git pull: it rebuilds, keeps the settings file (lines for --key-file or
 # --data are replaced) and schedules again. It waits for no run: while one is going it stops.
-# Needs Python 3.11 or later (set PYTHON to one that is not on PATH), the .NET 9 SDK and runtime
+# Needs Python 3.11 or later (set PYTHON to one that is not on PATH), the .NET 10 SDK and runtime
 # (set DOTNET to a dotnet that is not on PATH), unzip, and curl to fetch DepotDownloader.
 set -euo pipefail
 start=$PWD
@@ -51,15 +51,15 @@ dotnet=${DOTNET:-$(command -v dotnet || true)}
 case "$dotnet" in */*) dotnet=$(abs "$dotnet") ;; esac
 if [ -z "$dotnet" ] && [ -x "$HOME/.dotnet/dotnet" ]; then dotnet=$HOME/.dotnet/dotnet; fi
 [ -n "$dotnet" ] && [ -x "$dotnet" ] \
-  || fail "dotnet not found: install the .NET 9 SDK (https://dotnet.microsoft.com/download/dotnet/9.0), or set DOTNET to its path"
+  || fail "dotnet not found: install the .NET 10 SDK (https://dotnet.microsoft.com/download/dotnet/10.0), or set DOTNET to its path"
 # Follow a link such as /usr/local/bin/dotnet to the install, but not one to a launcher (snap).
 real=$("$python" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$dotnet")
 [ "$(basename "$real")" != dotnet ] || dotnet=$real
-"$dotnet" --list-sdks | grep -Eq '^(9|[1-9][0-9])\.' \
-  || fail "$dotnet has no .NET SDK 9 or later, which builds the scanner: install the .NET 9 SDK"
-runtime=$("$dotnet" --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App 9\.[^ ]* \[\(.*\)\]$/\1/p' | tail -1)
+"$dotnet" --list-sdks | grep -Eq '^([1-9][0-9])\.' \
+  || fail "$dotnet has no .NET SDK 10 or later, which builds the scanner: install the .NET 10 SDK"
+runtime=$("$dotnet" --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App 10\.[^ ]* \[\(.*\)\]$/\1/p' | tail -1)
 [ -n "$runtime" ] \
-  || fail "$dotnet has no .NET 9 runtime (Microsoft.NETCore.App 9.x), which the scanner runs on: install the .NET 9 SDK or runtime"
+  || fail "$dotnet has no .NET 10 runtime (Microsoft.NETCore.App 10.x), which the scanner runs on: install the .NET 10 SDK or runtime"
 dotnet_root=${runtime%/shared/Microsoft.NETCore.App}
 echo "python: $python ($("$python" -c 'import platform; print(platform.python_version())'))"
 echo "dotnet: $dotnet"

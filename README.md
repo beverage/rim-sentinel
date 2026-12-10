@@ -170,8 +170,8 @@ You need:
 
 - Python 3.11 or later. rim-sentinel uses only the standard library. macOS's own `python3` is
   3.9, too old.
-- The .NET 9 SDK, or a later SDK beside the .NET 9 runtime. The SDK builds the scanner and the
-  canary, and the .NET 9 runtime runs the scanner.
+- The .NET 10 SDK, or a later SDK beside the .NET 10 runtime. The SDK builds the scanner and the
+  canary, and the .NET 10 runtime runs the scanner.
 - `curl` and `unzip`. The build fetches the framework build of
   [DepotDownloader](https://github.com/SteamRE/DepotDownloader) 3.4.0 from its GitHub release
   and checks it against a pinned SHA-256. DepotDownloader fetches each version's files with
@@ -192,7 +192,7 @@ deploy/setup.sh
 
 `deploy/setup.sh` does the rest on the machine that will run the scans:
 
-1. It finds Python 3.11 or later and a dotnet with the .NET 9 runtime, and says what to install
+1. It finds Python 3.11 or later and a dotnet with the .NET 10 runtime, and says what to install
    when one is missing. `PYTHON` and `DOTNET` name ones that are not on `PATH`.
 2. It builds the scanner, the canary and DepotDownloader into `build/` (`deploy/build.sh`).
 3. It writes the settings file, `~/.config/rim-sentinel/env` (mode 600), and asks for the Steam
