@@ -4,8 +4,12 @@ A mod that ships Python ships thousands of files the scanner does not read. The 
 holds each file's SHA-1, so the bundle can be compared with upstream without downloading the
 mod: each installed package (named by its *.dist-info folder) against its wheel on PyPI, or its
 sdist when PyPI has no wheel for the runtime, and the interpreter and standard library against
-the python-build-standalone build its BUILD file names. Archives are read in memory, checked
-against the SHA-256 their index publishes, and never extracted or run.
+the python-build-standalone build its BUILD file names. A Windows Python with no BUILD file is
+taken for python.org's, the build PyInstaller and Python's own embeddable package copy: its
+python3XY.dll gives the exact version, and its files are compared with python.org's embeddable
+package of that version, names matched without regard to case as Windows matches them. Archives
+are read in memory, checked against the digest their index publishes (python.org gives older
+releases an MD5 and a size only), and never extracted or run.
 
 What is left over is the point of the check: files no upstream archive put there.
 """
@@ -29,6 +33,12 @@ from datetime import date, timedelta
 # Steam's manifest gives an empty file an all-zero SHA-1.
 EMPTY_SHA1 = hashlib.sha1(b"").hexdigest()
 PBS = "https://github.com/astral-sh/python-build-standalone/releases/download"
+PYORG = "https://www.python.org"
+PYORG_ARCH = {"win_amd64": "amd64", "win32": "win32", "win_arm64": "arm64"}
+# python.org's version resource encodes micro * 1000 + release level * 10 + serial in the third
+# field (PC/python_ver_rc.h); level 15 is a final release.
+LEVELS = {10: "a", 11: "b", 12: "rc", 15: ""}
+DLL = re.compile(r"(?i)python3\d+\.dll")
 FIRST_PBS_BUILD = date(2019, 1, 1)
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,99}")
 # Archives are read whole into memory; a larger one is left unchecked.
@@ -304,11 +314,19 @@ class Upstream:
             raise Unreachable(f"{url.rsplit('/', 1)[-1]}: the check's time ran out first")
         return self.get(url)
 
-    def files(self, url, sha256, reader, kind, size=None):
+    def files(self, url, sha256, reader, kind, size=None, md5=None):
+        """An archive's {path: sha1}, checked against the SHA-256 its index publishes, or, for an
+        index that publishes none, against its MD5 and exact size. The MD5 guards against a
+        download cut short or swapped in transit, not against python.org itself: the index and
+        the archive come from the same host over HTTPS."""
         name = url.rsplit("/", 1)[-1]
-        if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        if re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+            key, check = sha256, lambda d: hashlib.sha256(d).hexdigest() == sha256
+        elif re.fullmatch(r"[0-9a-f]{32}", md5 or "") and size:
+            key, check = f"md5-{md5}-{size}", lambda d: len(d) == size and hashlib.md5(d).hexdigest() == md5
+        else:
             raise BundleError(f"{name}: its index publishes no SHA-256")
-        hit = self.cache / f"{sha256}.{kind}.v{CACHE_FORMAT}.json" if self.cache else None
+        hit = self.cache / f"{key}.{kind}.v{CACHE_FORMAT}.json" if self.cache else None
         if hit and hit.is_file():
             try:
                 return json.loads(hit.read_text())
@@ -317,8 +335,8 @@ class Upstream:
         if size and size > MAX_ARCHIVE:
             raise BundleError(f"{name}: {size >> 20} MB, over the {MAX_ARCHIVE >> 20} MB cap")
         data = self.fetch(url)
-        if hashlib.sha256(data).hexdigest() != sha256:
-            raise BundleError(f"{name}: SHA-256 differs from the one its index publishes")
+        if not check(data):
+            raise BundleError(f"{name}: {'SHA-256' if key == sha256 else 'MD5 or size'} differs from what its index publishes")
         try:
             out = reader(data)
         except BundleError as e:
@@ -340,9 +358,69 @@ class Upstream:
         except ValueError:
             raise BundleError(f"{url}: not JSON") from None
 
+    def pyorg_assets(self, version):
+        """{embeddable package file name: (url, sha256, md5, size)} for a python.org release."""
+        if not re.fullmatch(r"3\.\d+\.\d+((a|b|rc)\d+)?", version):
+            raise BundleError(f"{version!r}: not a python.org version")
+        api = f"{PYORG}/api/v2/downloads"
+        try:
+            releases = json.loads(self.fetch(f"{api}/release/?name={urllib.parse.quote('Python ' + version)}"))
+            ids = [m.group(1) for r in releases if (m := re.search(r"/release/(\d+)/?$", r.get("resource_uri", "")))]
+            if not ids:
+                raise NotFound(f"python.org lists no release Python {version}")
+            listed = json.loads(self.fetch(f"{api}/release_file/?release={ids[0]}"))
+        except (ValueError, AttributeError, TypeError):
+            raise BundleError(f"python.org's release listing for {version} is not what it should be") from None
+        out = {}
+        for f in listed if isinstance(listed, list) else []:
+            url = f.get("url") or ""
+            if url.startswith(f"{PYORG}/ftp/python/") and re.search(r"-embed-(amd64|win32|arm64)\.zip$", url):
+                out[url.rsplit("/", 1)[-1]] = (url, f.get("sha256_sum") or "", f.get("md5_sum") or "",
+                                               f.get("filesize") or 0)
+        return out
+
     def pbs_assets(self, build):
         sums = self.fetch(f"{PBS}/{build}/SHA256SUMS").decode("utf-8", "replace")
         return dict(reversed(line.split()) for line in sums.splitlines() if len(line.split()) == 2)
+
+
+def dll_version(data):
+    """The Python version python.org's build of python3XY.dll carries in its version resource, as
+    "3.11.0" or "3.13.0rc2", or None. Other builds put other numbers there."""
+    i = data.find(b"\xbd\x04\xef\xfe")  # VS_FIXEDFILEINFO's signature
+    if i < 0 or i + 16 > len(data):
+        return None
+    ms, ls = int.from_bytes(data[i + 8:i + 12], "little"), int.from_bytes(data[i + 12:i + 16], "little")
+    major, minor, third = ms >> 16, ms & 0xFFFF, ls >> 16
+    micro, level, serial = third // 1000, third % 1000 // 10, third % 10
+    if major != 3 or level not in LEVELS or (level == 15 and serial):
+        return None
+    return f"3.{minor}.{micro}{LEVELS[level]}{serial if level != 15 else ''}"
+
+
+def dll_versions(root, paths):
+    """{path: version} for each python3XY.dll among paths (relative to root) that can be read."""
+    out = {}
+    for p in paths:
+        if DLL.fullmatch(p.rsplit("/", 1)[-1]):
+            try:
+                v = dll_version((root / p).read_bytes())
+            except OSError:
+                continue
+            if v:
+                out[p] = v
+    return out
+
+
+def zip_files(data):
+    """{path: sha1} for every file in a zip."""
+    out, left = {}, [MAX_UNPACKED]
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for info in z.infolist():
+            if not info.is_dir():
+                with z.open(info) as f:
+                    out[info.filename] = _hash_stream(f, left)
+    return out
 
 
 def build_of(sha1):
@@ -360,14 +438,18 @@ def is_bytecode(path):
     return path.endswith(".pyc") and "/__pycache__/" in f"/{path}"
 
 
-def compare(index, prefix, upstream, label, matched, differ):
+def compare(index, prefix, upstream, label, matched, differ, fold=False):
     """Count upstream files the mod ships identical, differing, or not at all. A bytecode cache
     that differs is counted apart: Python rewrites one, with its own folder's path inside, each
-    time it runs from a folder other than the one the cache was compiled in."""
+    time it runs from a folder other than the one the cache was compiled in. `fold` matches
+    names without regard to case, as Windows does (VCRUNTIME140.dll is vcruntime140.dll)."""
     same = absent = rewritten = 0
     diff = []
+    folded = {p.lower(): p for p in index} if fold else None
     for rel, sha in upstream.items():
         path = f"{prefix}/{rel}" if prefix else rel
+        if folded is not None:
+            path = folded.get(path.lower(), path)
         if path not in index:
             absent += 1
         elif index[path] == sha:
@@ -381,7 +463,7 @@ def compare(index, prefix, upstream, label, matched, differ):
     return {"identical": same, "differ": len(diff), "absent": absent, "rewritten": rewritten, "_differ": diff}
 
 
-def check_interpreter(rt, index, up, build, matched, differ):
+def check_interpreter(rt, index, up, build, matched, differ, versions=None):
     if rt.root is None:
         return {"status": "not checked: no interpreter beside this site-packages folder"}
     if rt.system != "windows":
@@ -390,7 +472,11 @@ def check_interpreter(rt, index, up, build, matched, differ):
         sha = index.get(f"{rt.root}/BUILD" if rt.root else "BUILD")
         build = build_of(sha) if sha else None
         if build is None:
-            return {"status": "not checked: no python-build-standalone BUILD file (only those builds can be checked so far)"}
+            mine = {v for p, v in (versions or {}).items() if p.rpartition("/")[0] == (rt.root or "")}
+            if len(mine) == 1:
+                return check_pyorg(rt, index, up, mine.pop(), matched, differ)
+            return {"status": "not checked: no python-build-standalone BUILD file, and no python.org version "
+                              "read from its python3XY.dll"}
     names = up.pbs_assets(build)
     pat = re.compile(rf"cpython-{re.escape(rt.pyver)}\.\d+\+{re.escape(build)}-(x86_64|i686|aarch64)-pc-windows-msvc"
                      r"(-shared)?-install_only(_stripped)?\.tar\.gz")
@@ -428,6 +514,49 @@ def check_interpreter(rt, index, up, build, matched, differ):
         if k not in matched:
             differ.setdefault(k, v)
     return {"status": "checked", "build": build, "asset": asset, **counts,
+            **({"failed": [str(e) for e in failed]} if failed else {})}
+
+
+def check_pyorg(rt, index, up, version, matched, differ):
+    """Compare a Windows Python with python.org's embeddable package of its version. The
+    package holds the interpreter, its extension modules and their libraries flat in one folder,
+    as PyInstaller lays them out; its standard library is a zip PyInstaller does not copy, so a
+    frozen app's base_library.zip, and the C runtime files PyInstaller takes from the build
+    machine, are left over and named."""
+    assets = up.pyorg_assets(version)
+    want = PYORG_ARCH.get(rt.platform)
+    found = sorted(((m.group(1), n) for n in assets if (m := re.search(r"-embed-(amd64|win32|arm64)\.zip$", n))),
+                   key=lambda a: (a[0] != want, a[1]))
+    candidates = [(arch, n) for arch, n in found if arch == want or rt.platform_assumed]
+    if not candidates:
+        return {"status": f"not checked: python.org lists no {want} embeddable package of {version}"}
+    best, failed = None, []
+    for arch, name in candidates:
+        url, sha256, md5, size = assets[name]
+        try:
+            files = up.files(url, sha256, zip_files, "zip", size=size, md5=md5)
+        except BundleError as e:
+            failed.append(e)
+            continue
+        m, df = {}, {}
+        counts = compare(index, rt.root, files, name, m, df, fold=True)
+        if best is None or counts["identical"] > best[2]["identical"]:
+            best = (arch, name, counts, m, df)
+        if counts["differ"] == 0 and counts["identical"]:
+            break
+    if best is None or (best[2]["differ"] and any(isinstance(e, Unreachable) for e in failed)):
+        cls = Unreachable if any(isinstance(e, Unreachable) for e in failed) else BundleError
+        raise cls("; ".join(map(str, failed)))
+    arch, name, counts, m, df = best
+    if rt.platform_assumed and counts["identical"]:
+        rt.platform = next(p for p, a in PYORG_ARCH.items() if a == arch)
+        rt.platform_assumed = False
+    for k, v in m.items():
+        matched.setdefault(k, v)
+    for k, v in df.items():
+        if k not in matched:
+            differ.setdefault(k, v)
+    return {"status": "checked", "source": "python.org", "version": version, "asset": name, **counts,
             **({"failed": [str(e) for e in failed]} if failed else {})}
 
 
@@ -540,10 +669,12 @@ def where(root, site):
     return root or "the mod's top folder"
 
 
-def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecode=None, deadline=None):
+def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecode=None, deadline=None,
+          versions=None):
     """Compare each bundled runtime with upstream. `bytecode`, given, returns the first 16 bytes
     of those listed .pyc files it can read, so the caches no archive holds can be sorted by their
-    headers. Past `deadline` (time.monotonic()) no more archives are fetched."""
+    headers. `versions` gives {path: version} for each python3XY.dll whose version was read
+    (dll_versions). Past `deadline` (time.monotonic()) no more archives are fetched."""
     index = manifest_index(files)
     up = Upstream(get or get_bytes, cache, deadline)
     runtimes = find_runtimes(index)
@@ -558,7 +689,7 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
         matched, differ = {}, {}
         log(f"runtime {where(rt.root, rt.site)}: Python {rt.pyver or '?'} {rt.platform or ''}")
         try:
-            rt.report["interpreter"] = check_interpreter(rt, index, up, build, matched, differ)
+            rt.report["interpreter"] = check_interpreter(rt, index, up, build, matched, differ, versions)
         except Unreachable as e:
             rt.report["interpreter"] = {"status": f"not checked: {e}", "retry": True}
         except BundleError as e:

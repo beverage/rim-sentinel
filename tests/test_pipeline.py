@@ -641,3 +641,41 @@ def test_a_fresh_item_reports_review_keys_on_its_first_version_and_an_old_one_do
     msg = run_one(cfg, store, fetcher, scanner, 2001)
     assert "baseline" in msg and "no change" in msg
     assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+
+def test_a_python_in_a_zip_is_checked_against_python_org_by_its_dlls_version(env, monkeypatch):
+    from test_bundle import EMBED_URL, PYORG_DLL, FakePythonOrg
+    cfg, store, fetcher, scanner = env
+    cfg.archive_bytes = 10**6
+    up = FakePythonOrg()
+    down = [True]
+
+    def get(url):
+        if down[0]:
+            raise bundle.Unreachable(f"{url}: URLError")
+        return up(url)
+
+    monkeypatch.setattr(bundle, "get_bytes", get)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("_engine/python311.dll", PYORG_DLL)
+        z.writestr("_engine/_ssl.pyd", b"ssl")
+        z.writestr("_engine/VCRUNTIME140.dll", b"crt")
+        z.writestr("_engine/ucrtbase.dll", b"MZ ucrt")
+    host = buf.getvalue()
+    fetcher.versions = {"h1": [("1.6/Assemblies/Foo.dll", 4096, "a" * 40), ("Hosting/Host.zip", len(host), "z" * 40)]}
+    fetcher.content = {"Hosting/Host.zip": host}
+    scanner.by_version = {"h1": [dict(PY, File="Hosting/Host.zip/_engine/python311.dll")]}
+
+    store.enqueue(item("h1", 100), "new", 100)
+    msg = run_one(cfg, store, fetcher, scanner, 101)
+    # python.org is down: the check waits, keeping the version it read from the dll.
+    assert "upstream not all reached; a later run tries again" in msg
+    saved = json.loads((cfg.data / "bundles" / "pending" / "42.json").read_text())
+    assert saved["versions"] == {"Hosting/Host.zip/_engine/python311.dll": "3.11.0"}
+    down[0] = False
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "3 identical, 0 differ, 1 from no upstream archive" in line and "1 new since the last check: alert" in line
+    assert EMBED_URL in up.calls
+    text = max((cfg.data / "alerts").glob("*-bundle.md")).read_text()
+    assert "from no upstream archive: Hosting/Host.zip/_engine/ucrtbase.dll" in text

@@ -10,10 +10,9 @@ def complete():
     for e in cli.CANARY_ENGINES:
         out += [f("script-host", f"{e}: A.B::Run"), f("script-host", f"{e}: defines A.B"),
                 f("script-host", f"{e}: references A.B")]
-    cls, prefix = cli.CANARY_ZIPPED
-    zipped = dict(f(cls, "Python interpreter"), File=prefix + "_engine/python311.dll")
+    inside = [dict(f(c, "x"), File=prefix + "file") for c, prefix in cli.CANARY_IN]
     return (out + [f(c, w) for c, w in cli.CANARY_FINDINGS] + [f(c, "x", where=w) for c, w in cli.CANARY_AT]
-            + [zipped])
+            + inside)
 
 
 def test_a_complete_canary_has_no_gaps():
@@ -35,9 +34,15 @@ def test_a_class_is_checked_where_it_must_and_must_not_be():
 
 
 def test_an_interpreter_outside_the_zip_does_not_stand_in_for_the_zipped_one():
-    found = [x for x in complete() if not x.get("File")] + [
+    found = [x for x in complete() if x.get("File") != "engine/packed.zip/file"] + [
         dict(f("bundled-interpreter", "Python interpreter"), File="engine/bin/python3")]
     assert cli.canary_gaps(found) == ["bundled-interpreter in engine/packed.zip/"]
+
+
+def test_each_hidden_place_is_checked_on_its_own():
+    # Mining found in the Python script does not stand in for mining in the PyInstaller app.
+    found = [x for x in complete() if x.get("File") != "engine/app.exe.pyinstaller/PYZ.pyz/file"]
+    assert cli.canary_gaps(found) == ["mining in engine/app.exe.pyinstaller/PYZ.pyz/"]
 
 
 def test_a_route_inside_a_tripped_class_is_checked():

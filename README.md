@@ -45,9 +45,20 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    to write, since honest mods have no reason for any of them; for review, an entry past the 400
    MB, a damaged entry (kept as far as it read), an entry whose path climbs out of the zip and a
    file that is not a readable zip.
+
+   A PyInstaller app, loose or from a zip, is opened the same way: a program carrying
+   PyInstaller's archive keeps its place, and the archive's entries are written beside it under
+   a folder named after it (`Host.exe.pyinstaller/`): a one-file build's `python311.dll`, the
+   entry script as `main.pyc`, and each module it imports as `PYZ.pyz/launcher.pyc`. Code entries
+   are written as the marshal data they are, so the scan reads their strings; only the archives'
+   tables are read as marshal data, by a reader that refuses anything but strings, numbers and
+   lists. An encrypted PYZ (PyInstaller before 6.0 with `--key`) is an alert; a damaged entry is
+   for review. Each entry written whole is hashed as it is written, for the bundle check.
 6. **Scan.** `scanner/` (mod-scan) reads every assembly's type and member references, P/Invoke
    imports, string literals and resources with System.Reflection.Metadata, and decodes every
-   method body. Nothing is loaded or run.
+   method body. Nothing is loaded or run. Scripts (`.ps1`, `.py`, `.bat` and the rest) and Python
+   code (`.pyc`, and the modules laid out from a PyInstaller app) are read as text, up to 8 MB
+   each, for cryptocurrency mining strings, UTF-16 included.
 7. **Compare.** Findings become coarse keys such as `network|System.Net.Http.HttpClient`,
    `native|P/Invoke kernel32` or `url|example.com`, so an ordinary update reads as no change.
    Because network keys are by type, calls that send data out (a request body, an upload, a
@@ -64,7 +75,8 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
      JScript.NET, Lua, Python through pythonnet, C# scripting), whether the code calls it,
      references its types, compiles it in, or names it in a string to load by reflection, a
      webhook URL, browser or Discord token paths, Windows DPAPI, cryptocurrency mining strings
-     (the stratum protocol's scheme and method names, miner programs, the big pools), an
+     (the stratum protocol's scheme and method names, miner programs, the big pools) in an
+     assembly, a script or Python code, an
      executable named as an image or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
@@ -85,13 +97,15 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
 
 Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
 flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
-a fake ELF, a fake Python binary, a stand-in PowerShell SDK, a PowerShell script and a zip
-holding a fake Python runtime and an entry whose path climbs out. The self-test opens the zip as
-a version's are, in a copy. Its calls into script hosts go to empty stand-in types
-(`scanner/canary/stubs/`), one per engine. The run stops with an alert unless the canary trips
-all 28 alert and review classes, finds each script host by call, by type reference and in the
-stand-in SDK, finds the Python runtime inside the zip, and reports the PowerShell cmdlet, the
-host named in a string and the Visual Basic process call.
+a fake ELF, a fake Python binary, a stand-in PowerShell SDK, a PowerShell script, a UTF-16
+PowerShell script naming a mining pool, a zip holding a fake Python runtime and an entry whose
+path climbs out, and a fake PyInstaller app holding a Python runtime and a module naming a
+miner. The self-test opens the zip and the app as a version's are, in a copy. Its calls into
+script hosts go to empty stand-in types (`scanner/canary/stubs/`), one per engine. The run stops
+with an alert unless the canary trips all 29 alert and review classes, finds each script host
+by call, by type reference and in the stand-in SDK, finds the Python runtime inside the zip and
+inside the app, finds the mining strings in the script and in the app's module, and reports the
+PowerShell cmdlet, the host named in a string and the Visual Basic process call.
 
 ## Why updates are compared, not judged alone
 
@@ -196,7 +210,14 @@ runtime's folder), or by a `site-packages` folder, and checked in two parts:
 - each package named by a `*.dist-info` or `*.egg-info` folder against its PyPI wheel for the
   runtime's Python version and platform, or against its sdist when PyPI has no such wheel;
 - the interpreter and standard library against the python-build-standalone build named by the
-  runtime's `BUILD` file, whose date is found by hashing dates until one matches.
+  runtime's `BUILD` file, whose date is found by hashing dates until one matches; or, for a
+  Windows runtime with no `BUILD` file, against python.org's embeddable package of the version
+  its `python3XY.dll` carries (python.org writes it into the version resource). That is the
+  build PyInstaller copies and Python's own embeddable package is. Names are matched without
+  regard to case, as Windows matches them (`VCRUNTIME140.dll` is the package's
+  `vcruntime140.dll`). What a PyInstaller app adds is listed, since no upstream archive holds it:
+  its `base_library.zip`, and the Windows C runtime files (`ucrtbase.dll`, `api-ms-win-*.dll`)
+  it copies from the machine that built it.
 
 The platform comes from the names of compiled extension modules (`.cp312-win_amd64.pyd`,
 `.cpython-312-x86_64-linux-gnu.so`). A Windows runtime with none is taken as x64, and its
@@ -204,7 +225,8 @@ interpreter is then also compared with the 32-bit and ARM builds, keeping whiche
 package on a platform still unknown is not compared with its sdist when PyPI has only wheels
 built for named platforms, since its compiled files would all show as foreign.
 
-Each upstream archive is checked against the SHA-256 its index publishes, read in memory and
+Each upstream archive is checked against the SHA-256 its index publishes (python.org publishes
+only an MD5 and a size for older releases, and those are checked instead), read in memory and
 never extracted; one over 300 MB, or one that unpacks to more than 4 GB, is left unchecked. Its file hashes are kept under `upstream/`
 in the data folder, so checking the same packages again downloads nothing. The result is
 printed and kept in `bundles/ITEM_MANIFEST.json`. Three lists in it are what to read: files that
@@ -230,13 +252,16 @@ Some files never match an archive and are counted apart:
   that runs one should be read by hand. Anything else in those folders is listed.
 - Markers harmless by content: empty files, uv's `EXTERNALLY-MANAGED` text, and a `BUILD` file
   holding the date its hash gave.
-- Interpreter files, when no python-build-standalone build could be named for them: Python's
-  own embeddable build, for one, has no `BUILD` file.
+- Interpreter files, when no upstream build could be named for them: a Linux or macOS
+  interpreter, or a Windows one with neither a `BUILD` file nor a python.org version in its
+  `python3XY.dll`.
 
 Without `--manifest`, the command logs in to Steam once for the manifest and holds the run lock
 while it downloads upstream archives, which for a large bundle takes minutes; a timer run that
 starts meanwhile does nothing. `--bytecode` costs one more login and also holds the lock. Only a
-Windows interpreter can be checked so far.
+Windows interpreter can be checked so far. The command reads only the manifest, so it cannot
+read a `python3XY.dll`'s version, and a python.org build is compared only in a run, which has
+the download at hand; nor does the command see into zips or PyInstaller apps.
 
 ### In each run
 
@@ -319,12 +344,14 @@ itself; it listens on loopback only and answers only requests addressed to local
   interpreter into a zip, or out of one, reads as no change. The first version scanned under
   these rules that carries code in a zip reports what the zip held as gained, all at once: for a
   mod whose zips hold a Python runtime and a full .NET runtime, that was 5 alert keys and some
-  270 review keys, most of them from Microsoft's own runtime files. A bundled Python found only
-  inside a zip is not compared with upstream, and the bundle check does not run for it: the
-  check reads the version's file list, which shows the zip and not what is in it.
-- Scripts a mod ships (`.py`, `.js`, `.ps1` and the rest) are recorded by file name, not read. A
-  script changed under the same name reads as no change, which is why shipping an interpreter
-  is an alert. A bundled Python is the exception: its files are compared with upstream on every
+  270 review keys, most of them from Microsoft's own runtime files. A bundled Python inside a zip
+  or a PyInstaller app is compared with upstream in a run, from the hashes taken as it was laid
+  out; an entry past the version's cap is not hashed, so not compared.
+- Scripts a mod ships (`.py`, `.js`, `.ps1` and the rest) are recorded by file name and read only
+  for mining strings. A script changed under the same name reads as no change, which is why
+  shipping an interpreter is an alert. Python code is read as bytes, so a string it builds at
+  run time, or keeps compressed or encoded, is not seen. 7z and rar archives, and the archives
+  of other app bundlers (Nuitka, py2exe, cx_Freeze), are not opened. A bundled Python is the exception: its files are compared with upstream on every
   scanned version. A version that changes only files skipped by extension (`pyvenv.cfg`, say)
   or beyond `CAP_MB` matches its predecessor's code, is carried, and is not checked. A `.pyc`
   beyond `CAP_MB` is not downloaded, so its header is not read. The process check names an

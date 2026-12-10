@@ -50,4 +50,19 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("../outside.ps1", "# mod-scan canary: does nothing\n")
     z.writestr("_engine/readme.txt", "skipped as text\n")
 PY
+# A script whose text names a mining pool, saved as UTF-16 without a byte order mark (mining from
+# a script's text), and a PyInstaller app holding an interpreter and a module that names a miner
+# (bundled-interpreter and mining from what archives.py lays out of it).
+python3 -I - "$out" "$here/../../src" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+from rim_sentinel import frozen
+out = sys.argv[1]
+with open(f"{out}/tools/pool.ps1", "wb") as f:
+    f.write("# mod-scan canary: does nothing\n$pool = 'stratum+tcp://pool.example.org:3333'\n".encode("utf-16-le"))
+with open(f"{out}/engine/app.exe", "wb") as f:
+    f.write(frozen.pack([("python311.dll", "b", b"MZ" + bytes(62)),
+                         ("main", "s", b"mod-scan canary: does nothing"),
+                         ("PYZ.pyz", "z", {"helper": b"miner = 'xmrig' # mod-scan canary"})]))
+PY
 echo "canary mod at $out"

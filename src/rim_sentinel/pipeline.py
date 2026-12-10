@@ -7,9 +7,11 @@ its About.xml, and that only when the About.xml itself changed. Zip archives cou
 they are downloaded with it, and their entries are scanned in their place (archives.py).
 
 A scanned version that ships a Python interpreter also has its bundled Python compared with
-PyPI and python-build-standalone (bundle.py). That runs on every such version, not only the one
-that first gained the interpreter: an update that edits a module inside the bundle gains no
-capability, and this comparison is what sees it.
+PyPI, python-build-standalone and python.org (bundle.py). That runs on every such version, not
+only the one that first gained the interpreter: an update that edits a module inside the bundle
+gains no capability, and this comparison is what sees it. A Python inside a zip or a PyInstaller
+app is compared from the hashes taken as its entries were laid out (archives.py); a python.org
+build is matched by the version its python3XY.dll carries, read while the download is at hand.
 """
 
 import hashlib
@@ -176,10 +178,12 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
             return f"{item_id} {h} [{pid}] code unchanged since {against} ({len(files)} files)"
 
         findings = archives.left_out(sel.capped)
-        if zips:
+        inner = {}
+        if code:
             # Entries laid out count against what the code left of the version's cap.
-            found, meta["archives"] = archives.lay_out(dest, zips, max(0, cfg.cap_bytes - code_bytes),
-                                                       work / "zips")
+            found, opened = archives.lay_out(dest, zips, max(0, cfg.cap_bytes - code_bytes), work / "zips", inner)
+            if opened:
+                meta["archives"] = opened
             findings += found
         if code:
             if not has_about(dest):
@@ -218,17 +222,20 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
         what = ", ".join(f"{k} {len(v) or ''}".strip() for k, v in evs) or "no change"
         packed = f" and {len(zips)} zips" if zips else ""
         line = f"{item_id} {h} [{pid}] scanned {len(sel.code)} code files{packed}, {len(findings)} findings ({tag}): {what}"
-        # The bundle check reads the version's file list, which shows a zip but not what is in it.
-        inside = tuple(p + "/" for p in zips)
-        loose = [f for f in findings if (profile.key_of(f) or "").startswith(PYTHON_KEY)
-                 and not (f.get("File") or "").replace("\\", "/").startswith(inside)]
-        if cfg.bundle_min <= 0 or not loose:
+        python = [f for f in findings if (profile.key_of(f) or "").startswith(PYTHON_KEY)]
+        if cfg.bundle_min <= 0 or not python:
             return line
-        # The check reads only .pyc headers from the download; it runs after the folder is gone.
-        heads = read_heads(dest, [p for p in code if p.lower().endswith(".pyc")])
+        # The version's file list shows a zip or a PyInstaller app, not what is in it: what was laid
+        # out from them joins it, by the hashes taken as it was written.
+        files = files + [ManifestFile(p, size, sha1) for p, (size, sha1) in sorted(inner.items())]
+        # The check reads only .pyc headers and python3XY.dll versions from the download; it runs
+        # after the folder is gone.
+        heads = read_heads(dest, [f.path for f in files if f.path.lower().endswith(".pyc")])
+        versions = bundle.dll_versions(dest, [f.path for f in files])
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    msg = check_bundle(cfg, store, row, files, lambda ps: {p: heads[p] for p in ps if p in heads}, now, until)
+    msg = check_bundle(cfg, store, row, files, lambda ps: {p: heads[p] for p in ps if p in heads}, now, until,
+                       versions=versions)
     return f"{line}; bundle: {msg}"
 
 def fill_about(cfg, store, fetcher, row):
@@ -264,7 +271,7 @@ def fill_about(cfg, store, fetcher, row):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def check_bundle(cfg, store, row, files, headers, now, until=None, tries=0):
+def check_bundle(cfg, store, row, files, headers, now, until=None, tries=0, versions=None):
     """Compare a version's bundled Python with upstream and alert on what is new since the item's
     last check. The version is recorded already, so a failure here only loses the check.
 
@@ -273,19 +280,20 @@ def check_bundle(cfg, store, row, files, headers, now, until=None, tries=0):
     release listings and python-build-standalone's checksum lists are fetched on every check, so
     what is not compared by then waits for a later run: a check that did not reach every archive
     it needed, or that raised an error, keeps its input under bundles/pending/, for retry_bundles
-    to run it again, up to BUNDLE_TRIES checks in all."""
-    read = {}
+    to run it again, up to BUNDLE_TRIES checks in all. `versions` gives {path: "3.11.0"} for each
+    python3XY.dll whose version resource was read."""
+    read, versions = {}, versions or {}
     try:
-        return _check_bundle(cfg, store, row, files, headers, now, until, tries, read)
+        return _check_bundle(cfg, store, row, files, headers, now, until, tries, read, versions)
     except Exception as e:  # noqa: BLE001 - a broken check must not cost the run
         msg = f"failed: {type(e).__name__}: {e}"
         try:
-            return msg + keep_for_retry(cfg, store, row, files, read, tries, now, {"unchecked": [msg]})
+            return msg + keep_for_retry(cfg, store, row, files, read, tries, now, {"unchecked": [msg]}, versions)
         except Exception:  # noqa: BLE001
             return msg
 
 
-def keep_for_retry(cfg, store, row, files, read, tries, now, info):
+def keep_for_retry(cfg, store, row, files, read, tries, now, info, versions=None):
     """Keep a check's input for retry_bundles, or drop it with an event once it has had its tries."""
     item_id, h = row["id"], row["hcontent"]
     pending = cfg.data / "bundles" / "pending" / f"{item_id}.json"
@@ -298,7 +306,7 @@ def keep_for_retry(cfg, store, row, files, read, tries, now, info):
     pending.parent.mkdir(parents=True, exist_ok=True)
     keep = {k: row[k] for k in ("id", "hcontent", "title", "subs", "time_updated")}
     write_json(pending, {"row": keep, "tries": tries + 1, "files": [[f.path, f.size, f.sha1] for f in files],
-                         "headers": {p: b.hex() for p, b in read.items()}})
+                         "headers": {p: b.hex() for p, b in read.items()}, "versions": versions or {}})
     return "; a later run tries again"
 
 
@@ -324,7 +332,7 @@ def bundle_summary(result):
     return "; ".join(out) or "no Python runtime in the manifest"
 
 
-def _check_bundle(cfg, store, row, files, headers, now, until, tries, read):
+def _check_bundle(cfg, store, row, files, headers, now, until, tries, read, versions):
     item_id, h = row["id"], row["hcontent"]
     seconds = cfg.bundle_min * 60
     if until is not None:
@@ -335,7 +343,8 @@ def _check_bundle(cfg, store, row, files, headers, now, until, tries, read):
         read.update(got)
         return got
 
-    result = bundle.check(files, cache=cfg.data / "upstream", bytecode=bytecode, deadline=time.monotonic() + seconds)
+    result = bundle.check(files, cache=cfg.data / "upstream", bytecode=bytecode, deadline=time.monotonic() + seconds,
+                          versions=versions)
     folder = cfg.data / "bundles"
     (folder / "pending").mkdir(parents=True, exist_ok=True)
     out = folder / f"{item_id}_{h}.json"
@@ -370,7 +379,7 @@ def _check_bundle(cfg, store, row, files, headers, now, until, tries, read):
     if complete:
         (folder / "pending" / f"{item_id}.json").unlink(missing_ok=True)
     else:
-        summary += ", upstream not all reached" + keep_for_retry(cfg, store, row, files, read, tries, now, info)
+        summary += ", upstream not all reached" + keep_for_retry(cfg, store, row, files, read, tries, now, info, versions)
     if new:
         summary += f"; {len(new)} new since the last check: alert"
     return summary
@@ -392,12 +401,13 @@ def retry_bundles(cfg, store, until):
             row, tries = saved["row"], saved["tries"]
             files = [ManifestFile(*f) for f in saved["files"]]
             heads = {k: bytes.fromhex(v) for k, v in saved["headers"].items()}
+            versions = {str(k): str(v) for k, v in saved.get("versions", {}).items()}
         except (OSError, ValueError, KeyError, TypeError) as e:
             path.unlink(missing_ok=True)
             out.append(f"bundle retry: {path.name} dropped, not readable: {type(e).__name__}")
             continue
         msg = check_bundle(cfg, store, row, files, lambda ps, heads=heads: {p: heads[p] for p in ps if p in heads},
-                           int(time.time()), until, tries)
+                           int(time.time()), until, tries, versions=versions)
         out.append(f"{row['id']} {row['hcontent']} bundle retry {tries}: {msg}")
     return out
 
@@ -442,7 +452,7 @@ def alert_text(cfg, item_id, h, detail):
         for s in detail["samples"].get(k, []):
             lines.append(f"  - {s}")
     if cfg.bundle_min > 0 and any(k.startswith(PYTHON_KEY) for k in detail["keys"]):
-        lines += ["", ("The bundled Python is compared with PyPI and python-build-standalone next. A second alert "
+        lines += ["", ("The bundled Python is compared with PyPI, python-build-standalone and python.org next. A second alert "
                   "follows for files that differ from upstream or that no upstream archive put there; run.log "
                   "has the result, with what could not be compared.")]
     lines += ["", "Raw findings: " + str(cfg.data / "flagged" / item_id / f"{h}.jsonl"), ""]

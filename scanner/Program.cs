@@ -268,6 +268,39 @@ sealed class Scanner
             yield return new Finding("review", "script-file", shebang && !ScriptExt.Contains(ext) ? $"script (#!) named {ext}" : $"{ext} file", null, null);
         else if (ArchiveExt.Contains(ext))
             yield return new Finding("note", "archive", $"{ext} archive", null, null);
+        // A script's text, and the bytes of Python code (a .pyc, or a module rim-sentinel laid out
+        // from a PyInstaller app), where string constants sit as plain text.
+        if (ScriptExt.Contains(ext) || shebang || ext == ".pyc")
+            foreach (var f in ScanText(path, ext == ".pyc")) yield return f;
+    }
+
+    const int TextCap = 8 << 20;  // bytes of one script or code file read for strings
+
+    static IEnumerable<Finding> ScanText(string path, bool code)
+    {
+        byte[] bytes;
+        try
+        {
+            using var fs = File.OpenRead(path);
+            bytes = new byte[(int)Math.Min(fs.Length, TextCap)];
+            fs.ReadExactly(bytes);
+        }
+        catch (Exception) { yield break; }
+        foreach (var hit in Rules.MiningIn(Text(bytes)))
+            yield return new Finding("alert", "mining", hit, null, code ? "in Python code" : "in a script");
+    }
+
+    // UTF-16 by its byte order mark, or by zero bytes in every other place (PowerShell's editor
+    // saves UTF-16 without one); anything else as Latin-1, which keeps ASCII as it is in UTF-8.
+    static string Text(byte[] b)
+    {
+        if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
+        if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);
+        int n = Math.Min(b.Length / 2, 512), odd = 0, even = 0;
+        for (int i = 0; i < n; i++) { if (b[2 * i + 1] == 0) odd++; if (b[2 * i] == 0) even++; }
+        if (n >= 8 && odd > n * 3 / 4 && even < n / 4) return Encoding.Unicode.GetString(b);
+        if (n >= 8 && even > n * 3 / 4 && odd < n / 4) return Encoding.BigEndianUnicode.GetString(b);
+        return Encoding.Latin1.GetString(b);
     }
 
     IEnumerable<Finding> ScanAssembly(byte[] bytes)
@@ -766,6 +799,10 @@ static class Rules
     static readonly Regex Url = new(@"https?://([A-Za-z0-9.\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex Ip = new(@"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])", RegexOptions.Compiled);
     static readonly Regex Base64 = new(@"^[A-Za-z0-9+/\r\n]{300,}={0,2}$", RegexOptions.Compiled);
+
+    // Each mining string in a whole file's text, once.
+    public static IEnumerable<string> MiningIn(string text) =>
+        Mining.Matches(text).Select(m => m.Value.ToLowerInvariant()).Distinct().Take(20);
 
     public static IEnumerable<(string tier, string cls, string what)> String(string s)
     {

@@ -42,8 +42,14 @@ CANARY_MIN_CLASSES = 29
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
                   "Python.NET", "C# script"}
-# A finding the canary must trip from inside its zip: (class, start of the file's path).
-CANARY_ZIPPED = ("bundled-interpreter", "engine/packed.zip/")
+# Findings the canary must trip from a place a plain scan does not read: (class, start of the
+# file's path). Inside its zip; inside its PyInstaller app; in a UTF-16 script's text.
+CANARY_IN = {
+    ("bundled-interpreter", "engine/packed.zip/"),
+    ("bundled-interpreter", "engine/app.exe.pyinstaller/"),
+    ("mining", "engine/app.exe.pyinstaller/PYZ.pyz/"),
+    ("mining", "tools/pool.ps1"),
+}
 # Findings of routes whose class another canary entry already trips: (class, what).
 CANARY_FINDINGS = {
     ("bundled-interpreter", "PowerShell interpreter"),
@@ -128,9 +134,9 @@ def canary_gaps(findings):
         missing += [f"script-host {route} {e}" for e in sorted(CANARY_ENGINES - engines)]
     have = {(f["Class"], f["What"]) for f in findings}
     missing += [f"{c} {w}" for c, w in sorted(CANARY_FINDINGS - have)]
-    cls, prefix = CANARY_ZIPPED
-    if not any(f["Class"] == cls and (f.get("File") or "").replace("\\", "/").startswith(prefix) for f in findings):
-        missing.append(f"{cls} in {prefix}")
+    for cls, prefix in sorted(CANARY_IN):
+        if not any(f["Class"] == cls and (f.get("File") or "").replace("\\", "/").startswith(prefix) for f in findings):
+            missing.append(f"{cls} in {prefix}")
     at = {(f["Class"], f.get("Where")) for f in findings}
     missing += [f"{c} at {w}" for c, w in sorted(CANARY_AT - at)]
     return missing + [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]

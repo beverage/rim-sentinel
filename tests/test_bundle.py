@@ -511,3 +511,95 @@ def test_a_tar_member_skipped_unread_still_counts_against_the_unpack_limit(monke
     with pytest.raises(BundleError, match="unpacks to more than"):
         bundle.tar_files(tarred({"top-level-file": bytes(5000), "pkg/a.py": b"x"}), 1)
     assert bundle.tar_files(tarred({"pkg/a.py": b"x"}), 1) == {"a.py": sha1(b"x")}
+
+
+def version_dll(third=150, minor=11):
+    """A python3XY.dll whose version resource says 3.<minor>, third field as python.org encodes it."""
+    return (b"MZ" + bytes(30) + b"\xbd\x04\xef\xfe" + (0x10000).to_bytes(4, "little")
+            + ((3 << 16) | minor).to_bytes(4, "little") + ((third << 16) | 1013).to_bytes(4, "little"))
+
+
+def test_the_dll_gives_python_orgs_version():
+    assert bundle.dll_version(version_dll(150)) == "3.11.0"
+    assert bundle.dll_version(version_dll(4150)) == "3.11.4"
+    assert bundle.dll_version(version_dll(121, 13)) == "3.13.0rc1"
+    assert bundle.dll_version(version_dll(151)) is None          # a final release has no serial
+    assert bundle.dll_version(b"MZ, no version resource") is None
+
+
+PYORG_DLL = version_dll()
+EMBED = {"python311.dll": PYORG_DLL, "_ssl.pyd": b"ssl", "vcruntime140.dll": b"crt", "python311.zip": b"stdlib",
+         "python.exe": b"exe"}
+API = "https://www.python.org/api/v2/downloads"
+EMBED_URL = "https://www.python.org/ftp/python/3.11.0/python-3.11.0-embed-amd64.zip"
+
+
+class FakePythonOrg:
+    """python.org listing 3.11.0, with an MD5 and a size for its embeddable package and no SHA-256,
+    as it lists releases that old."""
+
+    def __init__(self):
+        self.embed, self.calls, self.md5 = zipped(EMBED), [], None
+
+    def __call__(self, url):
+        self.calls.append(url)
+        if url == f"{API}/release/?name=Python%203.11.0":
+            return json.dumps([{"resource_uri": f"{API}/release/766/"}]).encode()
+        if url == f"{API}/release_file/?release=766":
+            return json.dumps([
+                {"url": "https://www.python.org/ftp/python/3.11.0/python-3.11.0-amd64.exe", "md5_sum": "a" * 32},
+                {"url": EMBED_URL, "sha256_sum": "", "filesize": len(self.embed),
+                 "md5_sum": self.md5 or hashlib.md5(self.embed).hexdigest()}]).encode()
+        if url == EMBED_URL:
+            return self.embed
+        raise AssertionError(f"unexpected fetch {url}")
+
+
+def frozen_app(**changed):
+    """A PyInstaller app's contents folder: python.org's files, in Windows' own letter case where
+    PyInstaller keeps it, and what PyInstaller adds."""
+    files = {"App/_internal/python311.dll": PYORG_DLL, "App/_internal/_ssl.pyd": b"ssl",
+             "App/_internal/VCRUNTIME140.dll": b"crt", "App/_internal/base_library.zip": b"PK frozen stdlib",
+             "App/_internal/ucrtbase.dll": b"MZ ucrt", "App/App.exe": b"MZ bootloader"}
+    files.update(changed)
+    return manifest(files)
+
+
+def test_a_python_org_build_is_compared_with_its_embeddable_package(tmp_path):
+    up = FakePythonOrg()
+    report = bundle.check(frozen_app(), get=up, cache=tmp_path, versions={"App/_internal/python311.dll": "3.11.0"})
+    (rt,) = report["runtimes"]
+    assert rt["interpreter"]["status"] == "checked" and rt["interpreter"]["source"] == "python.org"
+    assert rt["interpreter"]["asset"] == "python-3.11.0-embed-amd64.zip"
+    assert (rt["identical"], rt["differ"], rt["platform_assumed"]) == (3, [], False)   # VCRUNTIME140.dll matched
+    # What PyInstaller adds is named: no upstream archive holds it.
+    assert rt["unaccounted"]["other"] == ["App/_internal/base_library.zip", "App/_internal/ucrtbase.dll"]
+    found = bundle.problems(report, bundle.manifest_index(frozen_app()))
+    assert sorted(found) == ["App/_internal/base_library.zip", "App/_internal/ucrtbase.dll"]
+    # The second check reads the archive's hashes from the cache.
+    bundle.check(frozen_app(), get=up, cache=tmp_path, versions={"App/_internal/python311.dll": "3.11.0"})
+    assert up.calls.count(EMBED_URL) == 1
+
+
+def test_a_changed_file_in_a_python_org_build_is_named():
+    report = bundle.check(frozen_app(**{"App/_internal/_ssl.pyd": b"ssl, patched"}), get=FakePythonOrg(),
+                          versions={"App/_internal/python311.dll": "3.11.0"})
+    assert report["runtimes"][0]["differ"] == ["App/_internal/_ssl.pyd"]
+
+
+def test_a_python_org_build_is_not_trusted_on_a_wrong_md5_or_compared_without_a_version():
+    up = FakePythonOrg()
+    up.md5 = "0" * 32
+    (rt,) = bundle.check(frozen_app(), get=up, versions={"App/_internal/python311.dll": "3.11.0"})["runtimes"]
+    assert "MD5 or size differs" in rt["interpreter"]["status"]
+    assert len(rt["unaccounted"]["runtime"]) == 5                # counted apart, not named
+    (rt,) = bundle.check(frozen_app(), get=refuse)["runtimes"]
+    assert rt["interpreter"]["status"].endswith("no python.org version read from its python3XY.dll")
+
+
+def test_dll_versions_reads_only_interpreter_libraries(tmp_path):
+    (tmp_path / "rt").mkdir()
+    (tmp_path / "rt/python311.dll").write_bytes(PYORG_DLL)
+    (tmp_path / "rt/python3.dll").write_bytes(PYORG_DLL)
+    assert bundle.dll_versions(tmp_path, ["rt/python311.dll", "rt/python3.dll", "rt/missing/python312.dll"]) == {
+        "rt/python311.dll": "3.11.0"}
