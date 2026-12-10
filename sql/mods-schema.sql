@@ -45,7 +45,7 @@ create table if not exists mods.versions (
   code_digest        text,               -- sha256 over the code files' paths and SHA-1s
   capabilities       jsonb,              -- {"network|System.Net.Http.HttpClient": "review", ...}
   assemblies         text[],             -- .dll and .exe file names, lower case
-  namespaces         text[],             -- namespaces its assemblies define types in, known libraries' left out
+  namespaces         text[],             -- namespaces its assemblies define types in, libraries' included
   scan               text,               -- scanned | carried (no code file changed since the last version)
   rules              text,               -- rim-sentinel's capability rules the keys follow
   scanned_at         timestamptz,
