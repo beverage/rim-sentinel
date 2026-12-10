@@ -96,8 +96,15 @@ def test_baseline_then_texture_update_then_a_hijack(env):
     assert kinds == ["alert", "gain"]
     alerts = list((cfg.data / "alerts").glob("*.md"))
     assert len(alerts) == 1 and "ProtectedData" in alerts[0].read_text()
-    flagged = (cfg.data / "flagged" / "42" / "h3.jsonl").read_text().splitlines()
-    assert {json.loads(x)["Class"] for x in flagged} == {"network", "secrets"}
+    proof = {r["kind"]: json.loads(r["evidence"]) for r in store.db.execute("SELECT kind, evidence FROM events")}
+    assert [(e["class"], e["location"], e["file"]) for e in proof["alert"]] == [("secrets", "A::C", "Assemblies/Foo.dll")]
+    assert [e["key"] for e in proof["gain"]] == ["network|System.Net.WebClient"]
+    summaries = [r["summary"] for r in store.db.execute("SELECT summary FROM events ORDER BY n")]
+    assert summaries == [
+        ("This update can do something rim-sentinel alerts on: it can read data Windows protects for the user, "
+         "such as saved passwords."),
+        "This update gained capabilities to review: it uses the network."]
+    assert not (cfg.data / "flagged").exists()        # no findings files any more: the events hold the evidence
     assert not (cfg.data / "work" / "42_h3").exists()
 
 
@@ -358,7 +365,7 @@ def test_a_send_that_stops_on_items_still_counts_the_versions_it_sent(env):
     done = {}
     with pytest.raises(pipeline_remote.RemoteError):
         pipeline_remote.sync(store, ItemsDown(), 2000, done=done)
-    assert done == {"versions": 1, "items": 0}
+    assert done == {"versions": 1, "items": 0, "events": 0, "runs": 0}
     assert store.unsynced_count() == 0 and store.unsynced_item_count() == 1
 
 
@@ -542,10 +549,10 @@ def test_a_check_that_fails_after_comparing_costs_neither_the_scan_nor_the_run(e
 
     real = pipeline.raise_alert
 
-    def no_disk(cfg_, item_id, h, detail, now):
+    def no_disk(cfg_, item_id, h, detail, now, evidence=None):
         if detail.get("kind") == "bundle":
             raise OSError("No space left on device")
-        return real(cfg_, item_id, h, detail, now)
+        return real(cfg_, item_id, h, detail, now, evidence)
 
     # The bundle alert cannot be written: the version stays recorded, and the item's record is
     # left alone, so the next check raises the alert again.
@@ -681,10 +688,10 @@ def test_a_zip_is_fetched_with_the_code_and_scanned_inside(env):
     assert "Hosting/Host.zip/up.ps1" in scanner.seen[-1]
     detail = json.loads(store.db.execute("SELECT detail FROM events WHERE kind = 'alert'").fetchone()["detail"])
     assert detail["keys"] == ["bundled-interpreter|Python interpreter|python311.dll"]
-    flagged = [json.loads(x) for x in (cfg.data / "flagged" / "42" / "h3.jsonl").read_text().splitlines()]
-    assert {(f["Class"], f["File"]) for f in flagged} == {
-        ("bundled-interpreter", "Hosting/Host.zip/_engine/python311.dll"), ("archive", "Hosting/Host.zip/up.ps1"),
-        ("archive", "Big.zip")}  # past ARCHIVE_MB, a review key since h1
+    flagged = [e for r in store.db.execute("SELECT evidence FROM events") for e in json.loads(r["evidence"])]
+    assert {(f["class"], f["file"]) for f in flagged} == {
+        ("bundled-interpreter", "Hosting/Host.zip/_engine/python311.dll"), ("archive", "Hosting/Host.zip/up.ps1")}
+    # Big.zip, past ARCHIVE_MB, has been a review key since h1: not gained here, so no evidence.
     # The entry that climbs out is a review-tier gain.
     kinds = [r["kind"] for r in store.db.execute("SELECT kind FROM events ORDER BY n")]
     assert kinds == ["alert", "gain"]

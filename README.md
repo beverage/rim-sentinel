@@ -206,7 +206,11 @@ python3 -m rim_sentinel baseline --top 200    # optional, see below
 python3 -m rim_sentinel run
 ```
 
-The first poll reads the last 2 hours of uploads. An item rim-sentinel has not seen before is a
+The first poll reads the last 2 hours of uploads. With Supabase set up, a poll that finds no
+checkpoint in local state (after a reboot clears `/dev/shm`) starts where the newest run record
+there ends instead, at most 30 days back, and that run also compares each item's current version
+on Steam with the newest one Supabase holds and queues any that differ (see
+[The sentinel schema](#the-sentinel-schema)). An item rim-sentinel has not seen before is a
 baseline (step 7 above), so the first update it sees after that is the first one compared in
 full. `baseline --top 200` queues the current version of the 200 most subscribed items, so their
 next updates are compared from the start. Each version costs one or two Steam logins at least
@@ -220,7 +224,7 @@ database, and every check described above works from it alone. With no `SUPABASE
 run logs `supabase: not configured (SUPABASE_URL, SUPABASE_SECRET_KEY); nothing sent` and carries
 on. The repost check then compares a new item only with the items in local state.
 
-Only the `sync` and `sizes` commands need Supabase. Read results in the
+Only the `sync`, `sizes` and `reconcile` commands need Supabase. Read results in the
 [live feed](#the-live-feed), which reads the state file when no Supabase is set up, with
 `rim-sentinel status` and `rim-sentinel report`, from the day's digest in `reports/` and the
 files in `alerts/`, or with `sqlite3` on the database itself (tables `items`, `versions` and
@@ -275,16 +279,19 @@ last argument.
 ### Commands
 
 ```
-rim-sentinel run [--budget-min 25]   self-test, poll, scan the queue, read missing About.xml
-                                     files, send to Supabase, write today's digest
+rim-sentinel run [--budget-min 25]   self-test, poll, compare Steam with Supabase once a day, scan
+                                     the queue, read missing About.xml files, send to Supabase
+                                     with a record of the run, write today's digest
 rim-sentinel poll [--since-hours 2]  queue versions uploaded since the checkpoint
+rim-sentinel reconcile               queue each item's current version on Steam where Supabase
+                                     holds an older one
 rim-sentinel scan [--budget-min M] [--limit N]
 rim-sentinel baseline --top N        queue the current version of the N most subscribed items
 rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
 rim-sentinel rescan ITEM...          scan each item's newest version again, after a rule change
 rim-sentinel bundle ITEM [--hcontent H] [--manifest FILE] [--build YYYYMMDD] [--bytecode]
                                      compare a bundled Python with upstream (below)
-rim-sentinel sync                    send finished versions to Supabase
+rim-sentinel sync                    send finished versions, events and run records to Supabase
 rim-sentinel sizes [--dry-run]       fill file_size for versions Supabase holds without one
 rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
 rim-sentinel report [--day YYYY-MM-DD]
@@ -295,10 +302,13 @@ rim-sentinel status
 
 All data lives in one folder: `RIM_SENTINEL_DATA`, else `/dev/shm/rim-sentinel` where `/dev/shm`
 exists, else `~/.local/share/rim-sentinel`. It holds `state.sqlite`, `run.log`, `reports/`,
-`alerts/`, `flagged/` (the findings behind each event), `bundles/` and `upstream/` (bundle
-checks and the upstream file hashes they read) and a work folder per version, deleted after
-each scan. `/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is
-then compared with its last version there instead of starting over.
+`alerts/`, `bundles/` and `upstream/` (bundle checks and the upstream file hashes they read) and
+a work folder per version, deleted after each scan. Each event in `state.sqlite` keeps its own
+evidence (see [The sentinel schema](#the-sentinel-schema)); a `flagged/` folder from an older
+rim-sentinel is read once, when the events it belongs to are sent, and can be deleted after.
+`/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is then compared with
+its last version there instead of starting over, and the watch resumes from the last run recorded
+there.
 
 Settings come from the environment, then `~/.config/rim-sentinel/env` (or the file
 `RIM_SENTINEL_ENV` names):
@@ -434,8 +444,8 @@ a mod database built from what each upload says about itself. `sql/mods-schema.s
   re-uploads share packageIds, so one packageId can have several items.
 
 Only what a mod or Steam publishes goes there. Subscriber counts change constantly and are left
-out; alerts and events stay local. Row-level security is on with no policies, so only the
-secret key and project members can read it.
+out; what rim-sentinel suspects goes to the `sentinel` schema below. Row-level security is on
+with no policies, so only the secret key and project members can read it.
 
 To set it up, run the file in the project's SQL editor, then add `mods` to the Data API's exposed
 schemas and save. The file can be run again: on a project made from an older copy it adds the
@@ -447,6 +457,40 @@ the first versions were sent; `rim-sentinel sizes` fills it in for those, from l
 from Steam's current record of the item, which can size only the item's current version.
 `namespaces` came later still: versions sent before it hold none until a rescan, and until it
 exists, runs and the live feed skip the repost check against Supabase and say why.
+
+## The sentinel schema
+
+What rim-sentinel suspects, and when it was watching, go to a second schema in the same project,
+so they outlast a reboot of the machine that runs it. `sql/sentinel-schema.sql` creates:
+
+- `sentinel.events`: one row per event (alert, gain, new host, new assembly, first code, repost,
+  bundle), with its level, the rule set that raised it, its keys and one plain sentence on what
+  it means (`summary`). Nothing in a row is read out of the mod's code beyond its file names and
+  the web hosts it names, so these rows can be shown to anyone.
+- `sentinel.evidence`: the findings behind each event, one row per hit: the member, the method
+  it sits in, the strings beside it and the file. For a key at alert level that is every hit, up
+  to 200; for any other key, the first 3. This is the part to keep private.
+- `sentinel.runs`: one row per run, with the stretch of Steam's listing its poll read
+  (`covered_from` to `covered_to`), how it ended, whether the self-test passed, what it queued
+  and scanned, and the commit deployed.
+- `sentinel.coverage_gaps`: a view of the stretches no run read.
+
+Decisions about an alert (cleared, escalated, who was told) are not stored anywhere by
+rim-sentinel. Events of one version and kind merge into one row per rule set, so a later bundle
+check of the same version adds to its row; a rescan under new rules adds a row beside the old.
+
+An event is sent after its version, which it refers to. To set it up, run the file after
+`sql/mods-schema.sql`, then add `sentinel` to the Data API's exposed schemas and save. Until then
+versions are still sent, and events and run records wait.
+
+**Downtime.** A run that finds no local checkpoint resumes from the end of the newest stretch in
+`sentinel.runs`, at most 30 days back. The first run after that, and one run a day, also compares
+each item's current version on Steam with the newest version `mods.items` holds and queues any
+that differ, which covers a queue the reboot lost. What no backfill can recover: Steam lists only
+an item's current version, so a version uploaded and replaced while nothing was watching is never
+seen. A capability gained across the gap still shows, against the version before it. A poll that
+runs out of pages before reaching its checkpoint says so and records how far back it read, so the
+rest stays visible as a gap.
 
 ## The live feed
 
