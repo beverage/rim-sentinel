@@ -23,6 +23,7 @@ static class Classes
     public static readonly FindingClass ScriptHost = new("script-host", "alert");
     public static readonly FindingClass SecretPath = new("secret-path", "alert");
     public static readonly FindingClass Secrets = new("secrets", "alert");
+    public static readonly FindingClass Unreadable = new("unreadable", "alert");  // metadata or a file the scan could not read to the end
 
     // review: raised as a gain when a version gains one; on an item's first version, only when the
     // item was published at most 7 days before it.

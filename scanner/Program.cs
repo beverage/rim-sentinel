@@ -18,8 +18,12 @@
 // Every folder is read, not only the ones LoadFolders.xml loads by default: a gated folder's
 // assemblies load only while its IfModActive holds, which makes it a place to hide one.
 //
-// Positive control: canary/ builds a dll that trips every class, and canary/build.sh lays it
-// out as a mod. A run that does not flag the canary proves nothing about the others.
+// Metadata that cannot be read to the end is an alert (unreadable), and the scan reads on past
+// the bad part: a mod can craft it to stop a scanner short of the code that matters.
+//
+// Positive control: canary/ builds a dll that trips every class, canary/crafted writes malformed
+// assemblies the scan must read past, and canary/build.sh lays them out as a mod. A run that does
+// not flag the canary proves nothing about the others.
 
 using System.Globalization;
 using System.Text.Json;
@@ -58,11 +62,18 @@ var scanner = new Scanner(known);
 var findings = new List<Finding>();
 foreach (var mod in mods)
     foreach (var path in Mods.Files(mod.Dir))
-        foreach (var f in scanner.ScanFile(path))
+    {
+        var rel = Path.GetRelativePath(mod.Dir, path);
+        void Keep(Finding f) => findings.Add(f with { Mod = mod.Label, File = rel, InAssemblies = Mods.InAssemblies(rel) });
+        // A file that stops the scan keeps what it gave before, and the files after it are still
+        // read. A file this machine cannot read, or a machine out of memory, stops the run, to be
+        // tried again.
+        try { foreach (var f in scanner.ScanFile(path)) Keep(f); }
+        catch (Exception e) when (e is not IOException and not UnauthorizedAccessException and not OutOfMemoryException)
         {
-            var rel = Path.GetRelativePath(mod.Dir, path);
-            findings.Add(f with { Mod = mod.Label, File = rel, InAssemblies = Mods.InAssemblies(rel) });
+            Keep(new Finding(Classes.Unreadable, "file does not scan", null, AssemblyScan.Describe(e)));
         }
+    }
 
 var report = Report.Build(roots, mods, findings, scanner, clock.Elapsed);
 if (outDir != null)

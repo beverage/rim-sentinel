@@ -163,9 +163,9 @@ sealed class Scanner
         {
             DistinctAssemblies++;
             try { list = AssemblyScan.Run(bytes, sha, this); }
-            catch (Exception e) when (e is BadImageFormatException or InvalidOperationException)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
-                list = new List<Finding> { new(Classes.Obfuscation, "metadata does not decode", null, e.Message) { Assembly = sha[..12] } };
+                list = new List<Finding> { new(Classes.Unreadable, "metadata does not decode", null, AssemblyScan.Describe(e)) { Assembly = sha[..12] } };
             }
             cache[sha] = list;
         }

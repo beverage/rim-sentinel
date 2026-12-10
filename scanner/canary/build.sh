@@ -34,6 +34,8 @@ cat > "$out/LoadFolders.xml" <<'XML'
 </loadFolders>
 XML
 cp "$here/bin/out/ModScanCanary.dll" "$out/Gated/Assemblies/ModScanCanary.dll"
+# Malformed assemblies the scan must read past, reporting each as unreadable.
+dotnet run --project "$here/crafted" -c Release --verbosity quiet -- "$out/crafted" >/dev/null
 cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disguised-binary
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/native/libhelper.so"  # native-binary
 echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file

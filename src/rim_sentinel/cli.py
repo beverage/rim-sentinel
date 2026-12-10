@@ -36,19 +36,36 @@ from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_mani
 from .store import Store
 
 CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "mining", "process", "script-host",
-                 "secret-path", "secrets"}
-CANARY_MIN_CLASSES = 29
+                 "secret-path", "secrets", "unreadable"}
+CANARY_MIN_CLASSES = 30
 # Script hosts the canary uses: each must be found by call, as a type its stand-in library
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
                   "Python.NET", "C# script"}
 # Findings the canary must trip from a place a plain scan does not read: (class, start of the
-# file's path). Inside its zip; inside its PyInstaller app; in a UTF-16 script's text.
+# file's path). Inside its zip; inside its PyInstaller app; in a UTF-16 script's text; in each
+# malformed assembly (scanner/canary/crafted), which the scan reads past. The late-pass one keeps
+# its process alert, and its shell string, which sits after a string heap entry that runs past the
+# heap's end; the desync one keeps its webhook address, hidden from a walk of the heap by an entry
+# whose length stays inside it. near-limit-sig is well formed, at the deepest signature the scan
+# decodes.
 CANARY_IN = {
     ("bundled-interpreter", "engine/packed.zip/"),
     ("bundled-interpreter", "engine/app.exe.pyinstaller/"),
     ("mining", "engine/app.exe.pyinstaller/PYZ.pyz/"),
     ("mining", "tools/pool.ps1"),
+    ("unreadable", "crafted/bad-import.dll"),
+    ("unreadable", "crafted/bad-stream-count.dll"),
+    ("unreadable", "crafted/deep-sig.dll"),
+    ("unreadable", "crafted/desync.dll"),
+    ("exfil-endpoint", "crafted/desync.dll"),
+    ("obfuscation", "crafted/bad-switch.dll"),
+    ("unreadable", "crafted/self-nested.dll"),
+    ("unreadable", "crafted/self-scoped-ref.dll"),
+    ("unreadable", "crafted/self-spec.dll"),
+    ("unreadable", "crafted/late-pass.dll"),
+    ("process", "crafted/late-pass.dll"),
+    ("shell-string", "crafted/late-pass.dll"),
 }
 # Findings of routes whose class another canary entry already trips: (class, what).
 CANARY_FINDINGS = {
@@ -68,8 +85,17 @@ CANARY_AT = {
     ("process", "ModScanCanary.NeverCalled::UrlAsArgument"),
     ("process", "ModScanCanary.NeverCalled::EitherOr"),
     ("process", "ModScanCanary.NeverCalled::OrElse"),
+    # The malformed assemblies' shell commands, found in the method body that holds the bad part,
+    # not only as a reference no call reached. self-nested.dll's method has no name to give.
+    ("process", "(method #1)"),
+    ("process", "Crafted.SpecCaller::Call"),
+    ("process", "Crafted.DeepCaller::Call"),
+    ("process", "Crafted.BadImport::Run"),
+    # The signature at the bound, decoded to its last parameter: a string, so the call opens a web
+    # address and starts no process.
+    ("open-url", "Crafted.NearLimit::Call"),
 }
-CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help")}
+CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help"), ("process", "Crafted.NearLimit::Call")}
 HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
                ("references", lambda w: ": references " in w))
 

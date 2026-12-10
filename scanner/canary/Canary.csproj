@@ -26,6 +26,7 @@
     <Reference Include="com.rlabrecque.steamworks.net" HintPath="$(KrafsRef)com.rlabrecque.steamworks.net.dll" Private="false" />
     <EmbeddedResource Include="gen/*.bin" />
     <Compile Remove="stubs/**" />
+    <Compile Remove="crafted/**" />
     <ProjectReference Include="stubs/ScriptHostStubs.csproj" />
   </ItemGroup>
 
