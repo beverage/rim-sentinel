@@ -11,3 +11,7 @@ __pycache__/
 *.sqlite
 env
 .env
+# Impeccable working files: decision sketches and review captures carry live scan data
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/questions/

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rim-sentinel</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top" id="top">
+  <div class="top-inner">
+    <div class="brand">
+      <span class="wordmark">rim-sentinel</span>
+      <span class="state" id="state" data-tone="wait"><span class="dot" aria-hidden="true"></span><span id="state-text">connecting</span></span>
+    </div>
+    <div class="right">
+      <div class="totals" id="totals"></div>
+      <div class="theme" id="theme" role="group" aria-label="Colour scheme"></div>
+    </div>
+  </div>
+</header>
+<div class="banner" id="banner" role="status" hidden></div>
+<div class="wrap">
+  <section class="board" aria-label="Versions">
+    <div class="board-bar" id="board-bar">
+      <nav class="filters" id="filters" aria-label="Show"></nav>
+      <input class="search" id="search" type="search" placeholder="Filter by title, packageId, author, id or capability" aria-label="Filter versions" autocomplete="off" spellcheck="false">
+    </div>
+    <main class="feed" id="feed" role="feed" aria-busy="true"></main>
+  </section>
+  <aside class="rail" aria-label="Alerts and newest letters">
+    <section class="readout">
+      <h2>Alerts</h2>
+      <ul id="readout"></ul>
+    </section>
+    <section class="letters">
+      <h2>Newest letters</h2>
+      <ol id="letters"></ol>
+    </section>
+  </aside>
+</div>
+<dialog class="win" id="win" aria-labelledby="win-title"></dialog>
+<button class="jump" id="jump" type="button" hidden></button>
+</body>
+</html>

@@ -1,0 +1,944 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T00:27:29+00:00",
+  "title": "Design System: rim-sentinel console",
+  "extensions": {
+    "colorMeta": {
+      "ground": {
+        "role": "neutral",
+        "displayName": "Ground",
+        "canonical": "light-dark(#e4e2dd, #0c0f12)",
+        "cssVar": "--ground",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232527",
+          "#3f4245",
+          "#5e6266",
+          "#7f8387",
+          "#a1a6aa",
+          "#c6c9cd",
+          "#eceff1"
+        ]
+      },
+      "win": {
+        "role": "neutral",
+        "displayName": "Window Fill",
+        "canonical": "light-dark(#f7f6f3, #15191d)",
+        "cssVar": "--win",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232528",
+          "#3f4246",
+          "#5d6267",
+          "#7e8388",
+          "#a0a6ab",
+          "#c5cace",
+          "#eceff2"
+        ],
+        "provenance": "RimWorld window fill (21,25,29)"
+      },
+      "win-line": {
+        "role": "neutral",
+        "displayName": "Slate Border",
+        "canonical": "light-dark(#8d949c, #616c7a)",
+        "cssVar": "--win-line",
+        "theme": "dark",
+        "tonalRamp": [
+          "#090b0f",
+          "#20262c",
+          "#3a434d",
+          "#576270",
+          "#788392",
+          "#9aa6b5",
+          "#c0cad7",
+          "#e8eff8"
+        ],
+        "provenance": "RimWorld window border (97,108,122)"
+      },
+      "section": {
+        "role": "neutral",
+        "displayName": "Section Grey",
+        "canonical": "light-dark(#ebe8e2, #2a2b2c)",
+        "cssVar": "--section",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242526",
+          "#414243",
+          "#606162",
+          "#818284",
+          "#a4a5a6",
+          "#c8c9ca",
+          "#eeeeef"
+        ],
+        "provenance": "RimWorld section grey (42,43,44)"
+      },
+      "section-line": {
+        "role": "neutral",
+        "displayName": "Section Line",
+        "canonical": "light-dark(#c3bdb2, #42464b)",
+        "cssVar": "--section-line",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232528",
+          "#3f4246",
+          "#5d6267",
+          "#7e8388",
+          "#a1a5ab",
+          "#c6c9ce",
+          "#eceff2"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "light-dark(#e0dcd4, #23282e)",
+        "cssVar": "--rule",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222529",
+          "#3e4248",
+          "#5c6269",
+          "#7d838a",
+          "#9fa6ad",
+          "#c4cad0",
+          "#ebeff3"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Text",
+        "canonical": "light-dark(#1d2024, #e2e2e2)",
+        "cssVar": "--text",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "light-dark(#4f555c, #a6acb3)",
+        "cssVar": "--muted",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232528",
+          "#3e4247",
+          "#5c6268",
+          "#7d838a",
+          "#a0a6ad",
+          "#c5cacf",
+          "#ebeff3"
+        ]
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "Faint",
+        "canonical": "light-dark(#62686f, #8a9199)",
+        "cssVar": "--faint",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222529",
+          "#3e4348",
+          "#5b6269",
+          "#7c838b",
+          "#9fa6ae",
+          "#c4cad0",
+          "#ebeff4"
+        ]
+      },
+      "option": {
+        "role": "neutral",
+        "displayName": "Option Blue",
+        "canonical": "light-dark(#27449a, #ccd9ff)",
+        "cssVar": "--option",
+        "theme": "dark",
+        "tonalRamp": [
+          "#080b13",
+          "#1f2434",
+          "#39415a",
+          "#556081",
+          "#7681a4",
+          "#98a4c8",
+          "#bec8e6",
+          "#e7eeff"
+        ],
+        "provenance": "RimWorld option text (204,217,255)"
+      },
+      "option-hover": {
+        "role": "neutral",
+        "displayName": "Menu Yellow",
+        "canonical": "light-dark(#7a5a00, #ffec6e)",
+        "cssVar": "--option-hover",
+        "theme": "dark",
+        "tonalRamp": [
+          "#100b00",
+          "#2f2500",
+          "#514100",
+          "#756100",
+          "#968300",
+          "#baa712",
+          "#dacb6e",
+          "#faf1b3"
+        ]
+      },
+      "selected": {
+        "role": "neutral",
+        "displayName": "Selected Brown",
+        "canonical": "light-dark(#ead9b6, #524736)",
+        "cssVar": "--selected",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0d0b07",
+          "#2a241b",
+          "#494133",
+          "#6b5f4e",
+          "#8d806e",
+          "#b0a390",
+          "#d2c8b8",
+          "#f5ede2"
+        ],
+        "provenance": "RimWorld selected option (82,71,54)"
+      },
+      "selected-line": {
+        "role": "neutral",
+        "displayName": "Selected Brown Line",
+        "canonical": "light-dark(#a8925f, #8a7653)",
+        "cssVar": "--selected-line",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0f0a04",
+          "#2d2313",
+          "#4e4025",
+          "#715e3c",
+          "#947f5c",
+          "#b7a27e",
+          "#d8c7aa",
+          "#f9edd8"
+        ]
+      },
+      "name": {
+        "role": "neutral",
+        "displayName": "Name Gold",
+        "canonical": "light-dark(#8a531c, #d09b61)",
+        "cssVar": "--name",
+        "theme": "dark",
+        "tonalRamp": [
+          "#140800",
+          "#371f01",
+          "#5e3804",
+          "#855516",
+          "#a9763c",
+          "#ce995f",
+          "#ebc093",
+          "#ffe9c9"
+        ],
+        "provenance": "RimWorld name colour (#d09b61)"
+      },
+      "alert": {
+        "role": "primary",
+        "displayName": "Threat Red",
+        "canonical": "light-dark(#a33a37, #cc7373)",
+        "cssVar": "--alert",
+        "theme": "dark",
+        "tonalRamp": [
+          "#180505",
+          "#3f1617",
+          "#6b2a2c",
+          "#974345",
+          "#bc6565",
+          "#e38787",
+          "#feb2b1",
+          "#ffdfdd"
+        ],
+        "provenance": "RimWorld letter ThreatBig (204,115,115)"
+      },
+      "gain": {
+        "role": "secondary",
+        "displayName": "Setback Yellow",
+        "canonical": "light-dark(#6f5d08, #ccc487)",
+        "cssVar": "--gain",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0d0b01",
+          "#2a2608",
+          "#494314",
+          "#6b6327",
+          "#8c8449",
+          "#afa76b",
+          "#d1cb9c",
+          "#f4f0cf"
+        ],
+        "provenance": "RimWorld letter NegativeEvent (204,196,135)"
+      },
+      "first": {
+        "role": "tertiary",
+        "displayName": "Good-News Blue",
+        "canonical": "light-dark(#2a6591, #78b0d8)",
+        "cssVar": "--first",
+        "theme": "dark",
+        "tonalRamp": [
+          "#020c15",
+          "#0c283a",
+          "#1b4662",
+          "#30678b",
+          "#5289af",
+          "#74acd4",
+          "#a3cff0",
+          "#d5f3ff"
+        ],
+        "provenance": "RimWorld letter PositiveEvent (120,176,216)"
+      },
+      "neutral": {
+        "role": "neutral",
+        "displayName": "Quiet Grey",
+        "canonical": "light-dark(#5a5e66, #afb0b9)",
+        "cssVar": "--neutral",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#242529",
+          "#414148",
+          "#606069",
+          "#81828a",
+          "#a3a4ad",
+          "#c8c8d0",
+          "#edeef3"
+        ],
+        "provenance": "RimWorld letter NeutralEvent (175,176,185)"
+      },
+      "ok": {
+        "role": "neutral",
+        "displayName": "Live Green",
+        "canonical": "light-dark(#3b7a2c, #9fd38a)",
+        "cssVar": "--ok",
+        "theme": "dark",
+        "tonalRamp": [
+          "#040f02",
+          "#152c09",
+          "#284d16",
+          "#406f2a",
+          "#61924c",
+          "#83b66e",
+          "#aed79e",
+          "#dcf9d1"
+        ]
+      },
+      "alert-fill": {
+        "role": "primary",
+        "displayName": "Threat Red Fill",
+        "canonical": "color-mix(in srgb, var(--alert) 18%, var(--win))",
+        "cssVar": "--alert-fill",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0e0a0b",
+          "#2a2324",
+          "#4a3f41",
+          "#6c5d60",
+          "#8d7e81",
+          "#b1a0a4",
+          "#d3c5c8",
+          "#f5ecee"
+        ]
+      },
+      "gain-fill": {
+        "role": "secondary",
+        "displayName": "Setback Yellow Fill",
+        "canonical": "color-mix(in srgb, var(--gain) 13%, var(--win))",
+        "cssVar": "--gain-fill",
+        "theme": "dark",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242523",
+          "#41433f",
+          "#60625e",
+          "#81837e",
+          "#a3a6a1",
+          "#c8cac6",
+          "#edefec"
+        ]
+      },
+      "ground-light": {
+        "role": "neutral",
+        "displayName": "Ground (light theme)",
+        "canonical": "light-dark(#e4e2dd, #0c0f12)",
+        "cssVar": "--ground",
+        "theme": "light",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#262523",
+          "#43423f",
+          "#63615d",
+          "#84827e",
+          "#a7a5a0",
+          "#cac9c5",
+          "#efeeec"
+        ]
+      },
+      "win-light": {
+        "role": "neutral",
+        "displayName": "Window Fill (light theme)",
+        "canonical": "light-dark(#f7f6f3, #15191d)",
+        "cssVar": "--win",
+        "theme": "light",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#252524",
+          "#434240",
+          "#62615f",
+          "#838280",
+          "#a6a5a2",
+          "#cac9c7",
+          "#efeeed"
+        ]
+      },
+      "win-line-light": {
+        "role": "neutral",
+        "displayName": "Slate Border (light theme)",
+        "canonical": "light-dark(#8d949c, #616c7a)",
+        "cssVar": "--win-line",
+        "theme": "light",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222529",
+          "#3e4348",
+          "#5b6269",
+          "#7c838b",
+          "#9fa6ae",
+          "#c4cad0",
+          "#ebeff4"
+        ]
+      },
+      "section-light": {
+        "role": "neutral",
+        "displayName": "Section Grey (light theme)",
+        "canonical": "light-dark(#ebe8e2, #2a2b2c)",
+        "cssVar": "--section",
+        "theme": "light",
+        "tonalRamp": [
+          "#0c0b0a",
+          "#262522",
+          "#44423e",
+          "#63615c",
+          "#85827d",
+          "#a7a59f",
+          "#cbc9c4",
+          "#f0eeeb"
+        ]
+      },
+      "section-line-light": {
+        "role": "neutral",
+        "displayName": "Section Line (light theme)",
+        "canonical": "light-dark(#c3bdb2, #42464b)",
+        "cssVar": "--section-line",
+        "theme": "light",
+        "tonalRamp": [
+          "#0c0b09",
+          "#272520",
+          "#46413a",
+          "#666157",
+          "#878277",
+          "#aaa49a",
+          "#cdc9c0",
+          "#f1eee8"
+        ]
+      },
+      "rule-light": {
+        "role": "neutral",
+        "displayName": "Rule (light theme)",
+        "canonical": "light-dark(#e0dcd4, #23282e)",
+        "cssVar": "--rule",
+        "theme": "light",
+        "tonalRamp": [
+          "#0c0b09",
+          "#272521",
+          "#44423c",
+          "#64615a",
+          "#86827b",
+          "#a8a59d",
+          "#ccc9c3",
+          "#f0eeea"
+        ]
+      },
+      "text-light": {
+        "role": "neutral",
+        "displayName": "Text (light theme)",
+        "canonical": "light-dark(#1d2024, #e2e2e2)",
+        "cssVar": "--text",
+        "theme": "light",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232528",
+          "#3f4246",
+          "#5e6266",
+          "#7f8388",
+          "#a1a5ab",
+          "#c6c9ce",
+          "#eceff2"
+        ]
+      },
+      "muted-light": {
+        "role": "neutral",
+        "displayName": "Muted (light theme)",
+        "canonical": "light-dark(#4f555c, #a6acb3)",
+        "cssVar": "--muted",
+        "theme": "light",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222529",
+          "#3e4248",
+          "#5c6269",
+          "#7d838b",
+          "#9fa6ae",
+          "#c4cad0",
+          "#ebeff3"
+        ]
+      },
+      "faint-light": {
+        "role": "neutral",
+        "displayName": "Faint (light theme)",
+        "canonical": "light-dark(#62686f, #8a9199)",
+        "cssVar": "--faint",
+        "theme": "light",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222529",
+          "#3e4248",
+          "#5c6269",
+          "#7d838a",
+          "#9fa6ad",
+          "#c4cad0",
+          "#ebeff3"
+        ]
+      },
+      "option-light": {
+        "role": "neutral",
+        "displayName": "Option Blue (light theme)",
+        "canonical": "light-dark(#27449a, #ccd9ff)",
+        "cssVar": "--option",
+        "theme": "light",
+        "tonalRamp": [
+          "#04091f",
+          "#12214d",
+          "#243c80",
+          "#3a5ab2",
+          "#597dd9",
+          "#7aa1ff",
+          "#a6c7ff",
+          "#d6eeff"
+        ]
+      },
+      "option-hover-light": {
+        "role": "neutral",
+        "displayName": "Menu Yellow (light theme)",
+        "canonical": "light-dark(#7a5a00, #ffec6e)",
+        "cssVar": "--option-hover",
+        "theme": "light",
+        "tonalRamp": [
+          "#110a00",
+          "#322200",
+          "#563d00",
+          "#7c5b03",
+          "#9e7d33",
+          "#c2a057",
+          "#e1c68e",
+          "#ffecc6"
+        ]
+      },
+      "selected-light": {
+        "role": "neutral",
+        "displayName": "Selected Brown (light theme)",
+        "canonical": "light-dark(#ead9b6, #524736)",
+        "cssVar": "--selected",
+        "theme": "light",
+        "tonalRamp": [
+          "#0e0b04",
+          "#2b2415",
+          "#4c4028",
+          "#6e5f40",
+          "#908060",
+          "#b3a382",
+          "#d5c8ad",
+          "#f7eedb"
+        ]
+      },
+      "selected-line-light": {
+        "role": "neutral",
+        "displayName": "Selected Brown Line (light theme)",
+        "canonical": "light-dark(#a8925f, #8a7653)",
+        "cssVar": "--selected-line",
+        "theme": "light",
+        "tonalRamp": [
+          "#0f0a02",
+          "#2e240a",
+          "#504018",
+          "#735e2c",
+          "#95804d",
+          "#b9a36f",
+          "#d9c79e",
+          "#faedd1"
+        ]
+      },
+      "name-light": {
+        "role": "neutral",
+        "displayName": "Name Gold (light theme)",
+        "canonical": "light-dark(#8a531c, #d09b61)",
+        "cssVar": "--name",
+        "theme": "light",
+        "tonalRamp": [
+          "#150801",
+          "#381e03",
+          "#603609",
+          "#89521b",
+          "#ad743f",
+          "#d39662",
+          "#efbe95",
+          "#ffe7ca"
+        ]
+      },
+      "alert-light": {
+        "role": "primary",
+        "displayName": "Threat Red (light theme)",
+        "canonical": "light-dark(#a33a37, #cc7373)",
+        "cssVar": "--alert",
+        "theme": "light",
+        "tonalRamp": [
+          "#1b0303",
+          "#441010",
+          "#732120",
+          "#a23936",
+          "#c85c56",
+          "#f07f77",
+          "#ffada5",
+          "#ffdcd5"
+        ]
+      },
+      "gain-light": {
+        "role": "secondary",
+        "displayName": "Setback Yellow (light theme)",
+        "canonical": "light-dark(#6f5d08, #ccc487)",
+        "cssVar": "--gain",
+        "theme": "light",
+        "tonalRamp": [
+          "#0f0b00",
+          "#2d2400",
+          "#4f4100",
+          "#72600e",
+          "#948238",
+          "#b7a55c",
+          "#d8c991",
+          "#f9efc8"
+        ]
+      },
+      "first-light": {
+        "role": "tertiary",
+        "displayName": "Good-News Blue (light theme)",
+        "canonical": "light-dark(#2a6591, #78b0d8)",
+        "cssVar": "--first",
+        "theme": "light",
+        "tonalRamp": [
+          "#020c17",
+          "#0a273d",
+          "#174668",
+          "#2b6692",
+          "#4e88b6",
+          "#71acdc",
+          "#a0cff6",
+          "#d3f3ff"
+        ]
+      },
+      "neutral-light": {
+        "role": "neutral",
+        "displayName": "Quiet Grey (light theme)",
+        "canonical": "light-dark(#5a5e66, #afb0b9)",
+        "cssVar": "--neutral",
+        "theme": "light",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232529",
+          "#3f4248",
+          "#5d6169",
+          "#7e828b",
+          "#a1a5ae",
+          "#c6c9d0",
+          "#eceef4"
+        ]
+      },
+      "ok-light": {
+        "role": "neutral",
+        "displayName": "Live Green (light theme)",
+        "canonical": "light-dark(#3b7a2c, #9fd38a)",
+        "cssVar": "--ok",
+        "theme": "light",
+        "tonalRamp": [
+          "#030f01",
+          "#0e2d06",
+          "#1d4f10",
+          "#337224",
+          "#559547",
+          "#78b969",
+          "#a6da9a",
+          "#d6fbce"
+        ]
+      },
+      "alert-fill-light": {
+        "role": "primary",
+        "displayName": "Threat Red Fill (light theme)",
+        "canonical": "color-mix(in srgb, var(--alert) 18%, var(--win))",
+        "cssVar": "--alert-fill",
+        "theme": "light",
+        "tonalRamp": [
+          "#0e0a09",
+          "#2b2322",
+          "#4c3e3c",
+          "#6e5d5a",
+          "#907e7b",
+          "#b3a09d",
+          "#d5c5c3",
+          "#f7ecea"
+        ]
+      },
+      "gain-fill-light": {
+        "role": "secondary",
+        "displayName": "Setback Yellow Fill (light theme)",
+        "canonical": "color-mix(in srgb, var(--gain) 13%, var(--win))",
+        "cssVar": "--gain-fill",
+        "theme": "light",
+        "tonalRamp": [
+          "#0c0b08",
+          "#26251f",
+          "#444239",
+          "#646155",
+          "#858376",
+          "#a8a598",
+          "#ccc9bf",
+          "#f0efe7"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The product name in the header; the only type above body size outside the window."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The details window title."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "A row's mod title; 500 for first-seen and quiet rows."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Base text and the window summary, held to 65ch."
+      },
+      "body-small": {
+        "displayName": "Body small",
+        "purpose": "Meta lines, buttons, letters, facts, times."
+      },
+      "section-label": {
+        "displayName": "Section label",
+        "purpose": "Rail headings, window sub-headings and day headers, in muted."
+      },
+      "level": {
+        "displayName": "Level",
+        "purpose": "The uppercase level word in its letter colour."
+      },
+      "chip-tag": {
+        "displayName": "Chip tag",
+        "purpose": "The uppercase event name heading a finding chip."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "packageIds, capability details, assembly and file names."
+      }
+    },
+    "shadows": [
+      {
+        "name": "game-window",
+        "value": "0 18px 50px rgb(0 0 0 / 0.45)",
+        "purpose": "The details window only; the only elevation in the system."
+      },
+      {
+        "name": "window-backdrop",
+        "value": "rgb(6 8 10 / 0.55)",
+        "purpose": "Dims the feed behind the details window (::backdrop background)."
+      },
+      {
+        "name": "arrival-tint",
+        "value": "inset 0 0 0 999px color-mix(in srgb, var(--tone) 22%, transparent)",
+        "purpose": "Start frame of a new row's 4s fade; a fill, not elevation."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-arrive",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The one easing, for both arrival animations."
+      },
+      {
+        "name": "row-arrive",
+        "value": "4s",
+        "purpose": "A new row fades from a 22% tint of its tone. Reduced motion: a 1px tone outline instead."
+      },
+      {
+        "name": "letter-in",
+        "value": "0.9s",
+        "purpose": "A new letter slides in from the screen's right edge, as the game's do. Reduced motion: none."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stacked",
+        "value": "1080px",
+        "purpose": "Rail moves above the feed; letter stack hidden."
+      },
+      {
+        "name": "narrow",
+        "value": "720px",
+        "purpose": "10px gutters; tabs scroll; rows reflow to two lines."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Flat square game button: option-blue label that turns yellow on hover.",
+      "html": "<div class=\"ds-root\"><button class=\"ds-btn\">Details</button> <a class=\"ds-btn\" href=\"#\">Open on Workshop</a></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);color:var(--text);background:var(--ground);padding:12px}.ds-btn{font:inherit;font-size:12.5px;color:var(--option);background:var(--section);border:1px solid var(--win-line);border-radius:0;padding:3px 11px;cursor:pointer;text-decoration:none;white-space:nowrap}.ds-btn:hover{color:var(--option-hover);background:color-mix(in srgb,var(--text) 6%,var(--section))}.ds-btn:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tab",
+      "description": "Game tabs standing on the feed window's top edge; the selected one merges into the window.",
+      "html": "<div class=\"ds-root\"><nav class=\"ds-tabs\"><button class=\"ds-tab\" aria-pressed=\"false\">All <span class=\"ds-n\">365</span></button><button class=\"ds-tab ds-tab-alert\" aria-pressed=\"true\">Alerts <span class=\"ds-n\">11</span></button><button class=\"ds-tab\" aria-pressed=\"false\">Gained <span class=\"ds-n\">1</span></button></nav><div class=\"ds-win\"></div></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);background:var(--ground);padding:12px 12px 0}.ds-tabs{display:flex;align-items:flex-end;gap:3px}.ds-tab{font:inherit;font-size:13px;color:var(--option);background:var(--section);border:1px solid var(--section-line);border-bottom:0;border-radius:0;padding:5px 12px 6px;display:inline-flex;align-items:baseline;gap:7px;cursor:pointer}.ds-tab:hover{color:var(--option-hover)}.ds-tab:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}.ds-tab[aria-pressed=\"true\"]{color:var(--text);background:var(--win);border-color:var(--win-line);position:relative;margin-bottom:-1px;padding-bottom:7px;font-weight:600}.ds-n{font-variant-numeric:tabular-nums;color:var(--faint);font-size:12px;font-weight:400}.ds-tab-alert .ds-n{color:var(--alert);font-weight:700}.ds-win{height:24px;background:var(--win);border:1px solid var(--win-line)}"
+    },
+    {
+      "name": "Search field",
+      "kind": "input",
+      "refersTo": "search",
+      "description": "Square window-fill field with a slate border.",
+      "html": "<div class=\"ds-root\"><input class=\"ds-search\" type=\"search\" placeholder=\"Filter by title, packageId, author, id or capability\"></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);background:var(--ground);padding:12px}.ds-search{font:inherit;font-size:13px;color:var(--text);background:var(--win);border:1px solid var(--win-line);border-radius:0;padding:5px 9px;width:min(360px,100%)}.ds-search::placeholder{color:var(--faint)}.ds-search:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}"
+    },
+    {
+      "name": "Feed row",
+      "kind": "custom",
+      "refersTo": "row-alert",
+      "description": "A scanned version: envelope and level word in the letter colour, title, packageId, meta, finding chips, Details.",
+      "html": "<div class=\"ds-root\"><article class=\"ds-row ds-lvl-alert\"><span class=\"ds-ico\"><svg viewBox=\"0 0 16 12\" width=\"16\" height=\"12\" aria-hidden=\"true\"><rect x=\"0.75\" y=\"0.75\" width=\"14.5\" height=\"10.5\" fill=\"currentColor\" fill-opacity=\"0.2\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M1.2 1.4 8 6.6l6.8-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></span><div class=\"ds-when\">01:12<span>10 Dec</span></div><div class=\"ds-lvl\">Alert</div><div class=\"ds-main\"><div class=\"ds-l1\"><a class=\"ds-title\" href=\"#\">Example Mod</a><code class=\"ds-pkg\">example.openworld</code></div><div class=\"ds-meta\">by <span class=\"ds-by\">Author</span> · 1.6 · 7.4 MB · 75 files, 13 code</div><ul class=\"ds-chips\"><li class=\"ds-chip ds-chip-alert\"><span class=\"ds-tag\">Alert</span><span class=\"ds-cls\">process calls</span><code>System.Diagnostics.Process.Start</code></li></ul></div><button class=\"ds-btn\">Details</button></article><article class=\"ds-row ds-lvl-first\"><span class=\"ds-ico\"><svg viewBox=\"0 0 16 12\" width=\"16\" height=\"12\" aria-hidden=\"true\"><rect x=\"0.75\" y=\"0.75\" width=\"14.5\" height=\"10.5\" fill=\"currentColor\" fill-opacity=\"0.2\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M1.2 1.4 8 6.6l6.8-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></span><div class=\"ds-when\">01:01<span>10 Dec</span></div><div class=\"ds-lvl\">First seen</div><div class=\"ds-main\"><div class=\"ds-l1\"><a class=\"ds-title\" href=\"#\">Another Mod</a><code class=\"ds-pkg\">example.ark</code></div><div class=\"ds-meta\">by <span class=\"ds-by\">Author</span> · 1.7 · 19.8 MB</div></div><button class=\"ds-btn\">Details</button></article></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);color:var(--text);background:var(--win);border:1px solid var(--win-line)}.ds-row{display:grid;grid-template-columns:16px 48px 88px minmax(0,1fr) auto;column-gap:12px;align-items:start;padding:10px 14px;border-bottom:1px solid var(--rule);background:var(--win);--tone:var(--neutral)}.ds-row:hover{background:color-mix(in srgb,var(--text) 4%,var(--win))}.ds-lvl-alert{--tone:var(--alert);background:color-mix(in srgb,var(--alert) 18%,var(--win))}.ds-lvl-first{--tone:var(--first)}.ds-ico{color:var(--tone);padding-top:4px}.ds-ico svg{display:block}.ds-lvl-first .ds-ico{color:var(--faint)}.ds-when{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}.ds-when span{display:block;font-size:11.5px;color:var(--faint)}.ds-lvl{font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--tone);padding-top:2px}.ds-main{min-width:0}.ds-l1{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.ds-title{color:var(--text);font-weight:600;text-decoration:none}.ds-title:hover{color:var(--option-hover);text-decoration:underline;text-underline-offset:3px}.ds-lvl-first .ds-title{font-weight:500}.ds-pkg{font-family:var(--mono);color:var(--muted);font-size:12px}.ds-meta{color:var(--muted);font-size:12.5px}.ds-by{color:var(--name)}.ds-chips{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px}.ds-chip{display:inline-flex;align-items:baseline;gap:6px;padding:1px 7px;font-size:12px;background:color-mix(in srgb,var(--text) 5%,var(--win));border:1px solid color-mix(in srgb,var(--alert) 50%,var(--section-line))}.ds-tag{font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.03em;color:var(--alert)}.ds-cls{color:var(--muted)}.ds-chip code{font-family:var(--mono);font-size:.92em}.ds-btn{font:inherit;font-size:12.5px;color:var(--option);background:var(--section);border:1px solid var(--win-line);border-radius:0;padding:3px 11px;cursor:pointer}.ds-btn:hover{color:var(--option-hover)}.ds-btn:focus-visible,.ds-title:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}"
+    },
+    {
+      "name": "Finding chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Square chip: uppercase event tag in the letter colour, capability class, mono detail.",
+      "html": "<div class=\"ds-root\"><span class=\"ds-chip ds-chip-alert\"><span class=\"ds-tag\">Alert</span><span class=\"ds-cls\">process calls</span><code>Process.Start</code></span> <span class=\"ds-chip ds-chip-gain\"><span class=\"ds-tag\">Gained</span><span class=\"ds-cls\">shell strings</span><code>PowerShell</code></span></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);color:var(--text);background:var(--win);padding:12px}.ds-chip{display:inline-flex;align-items:baseline;gap:6px;padding:1px 7px;font-size:12px;background:color-mix(in srgb,var(--text) 5%,var(--win));border:1px solid var(--section-line)}.ds-tag{font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.03em}.ds-cls{color:var(--muted)}.ds-chip code{font-family:var(--mono);font-size:.92em}.ds-chip-alert{border-color:color-mix(in srgb,var(--alert) 50%,var(--section-line))}.ds-chip-alert .ds-tag{color:var(--alert)}.ds-chip-gain{border-color:color-mix(in srgb,var(--gain) 50%,var(--section-line))}.ds-chip-gain .ds-tag{color:var(--gain)}"
+    },
+    {
+      "name": "Alert readout",
+      "kind": "custom",
+      "refersTo": "alert-line",
+      "description": "One line per alert class, on a red or yellow fill like the game's alert list; click filters the feed.",
+      "html": "<div class=\"ds-root\"><h2>Alerts</h2><button class=\"ds-line\">Process calls<span class=\"ds-n\">11</span></button><button class=\"ds-line ds-gain\">Gained: shell strings<span class=\"ds-n\">1</span></button></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);color:var(--text);background:var(--ground);padding:12px;width:300px;display:grid;gap:3px}.ds-root h2{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--muted)}.ds-line{font:inherit;font-size:13px;width:100%;display:flex;justify-content:space-between;gap:10px;text-align:left;padding:5px 9px;color:var(--text);background:color-mix(in srgb,var(--alert) 20%,var(--win));border:1px solid color-mix(in srgb,var(--alert) 50%,var(--win));border-radius:0;cursor:pointer}.ds-gain{background:color-mix(in srgb,var(--gain) 16%,var(--win));border-color:color-mix(in srgb,var(--gain) 50%,var(--win))}.ds-line:hover{color:var(--option-hover)}.ds-line:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}.ds-n{font-variant-numeric:tabular-nums;font-weight:700}"
+    },
+    {
+      "name": "Letter",
+      "kind": "custom",
+      "refersTo": "letter",
+      "description": "A letter in the rail's stack: envelope in the letter colour, one-line label; slides in from the right edge.",
+      "html": "<div class=\"ds-root\"><button class=\"ds-letter ds-lvl-alert\"><span class=\"ds-env\"><svg viewBox=\"0 0 16 12\" width=\"26\" height=\"18\" aria-hidden=\"true\"><rect x=\"0.75\" y=\"0.75\" width=\"14.5\" height=\"10.5\" fill=\"currentColor\" fill-opacity=\"0.2\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M1.2 1.4 8 6.6l6.8-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></span><span>Alert: Seed of Light: Origins</span></button><button class=\"ds-letter ds-lvl-gain ds-fresh\"><span class=\"ds-env\"><svg viewBox=\"0 0 16 12\" width=\"26\" height=\"18\" aria-hidden=\"true\"><rect x=\"0.75\" y=\"0.75\" width=\"14.5\" height=\"10.5\" fill=\"currentColor\" fill-opacity=\"0.2\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M1.2 1.4 8 6.6l6.8-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></span><span>Gained: CE Advanced Armory</span></button></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);background:var(--ground);padding:12px;width:300px;display:grid;gap:5px;overflow:hidden}.ds-letter{font:inherit;font-size:12.5px;width:100%;display:flex;align-items:center;gap:10px;padding:6px 10px;color:var(--text);background:var(--win);border:1px solid var(--win-line);border-radius:0;text-align:left;cursor:pointer}.ds-letter:hover{color:var(--option-hover);border-color:var(--option-hover)}.ds-letter:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}.ds-env{flex:none;color:var(--tone)}.ds-env svg{display:block}.ds-letter span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ds-lvl-alert{--tone:var(--alert)}.ds-lvl-gain{--tone:var(--gain)}.ds-fresh{animation:ds-in .9s cubic-bezier(.16,1,.3,1)}@keyframes ds-in{from{transform:translateX(calc(100% + 24px))}to{transform:none}}@media (prefers-reduced-motion:reduce){.ds-fresh{animation:none}}"
+    },
+    {
+      "name": "Details window",
+      "kind": "card",
+      "refersTo": "window",
+      "description": "The game-style window a row opens in: the one shadow in the system.",
+      "html": "<div class=\"ds-root\"><div class=\"ds-win\"><div class=\"ds-head\"><h2>Example Mod</h2><span class=\"ds-lvl\">Alert</span><code class=\"ds-pkg\">example.openworld</code><button class=\"ds-x\" aria-label=\"Close\"><svg viewBox=\"0 0 12 12\" width=\"12\" height=\"12\" aria-hidden=\"true\"><path d=\"M2 2l8 8M10 2l-8 8\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"square\"/></svg></button></div><div class=\"ds-body\"><p>Gained process calls and 2 new assemblies.</p></div><div class=\"ds-foot\"><a class=\"ds-btn\" href=\"#\">Open on Workshop</a><button class=\"ds-btn\">Close</button></div></div></div>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-root{font:14px/1.45 var(--sans);color:var(--text);background:rgb(6 8 10 / .55);padding:24px}.ds-win{width:min(700px,92vw);background:var(--win);border:1px solid var(--win-line);box-shadow:0 18px 50px rgb(0 0 0 / .45)}.ds-head{position:relative;padding:16px 52px 10px 20px;border-bottom:1px solid var(--rule);--tone:var(--alert)}.ds-head h2{margin:0;font-size:17px;font-weight:600}.ds-lvl{display:block;margin-top:3px;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--tone)}.ds-pkg{display:block;margin-top:2px;font-family:var(--mono);color:var(--muted);font-size:12px}.ds-x{position:absolute;top:12px;right:12px;width:28px;height:28px;display:grid;place-items:center;color:var(--option);background:transparent;border:1px solid transparent;border-radius:0;cursor:pointer}.ds-x:hover{color:var(--option-hover);border-color:var(--win-line)}.ds-body{padding:12px 20px 16px}.ds-body p{margin:0;max-width:65ch}.ds-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 20px;border-top:1px solid var(--rule)}.ds-btn{font:inherit;font-size:12.5px;color:var(--option);background:var(--section);border:1px solid var(--win-line);border-radius:0;padding:3px 11px;cursor:pointer;text-decoration:none}.ds-btn:hover,.ds-x:hover{color:var(--option-hover)}.ds-btn:focus-visible,.ds-x:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}"
+    },
+    {
+      "name": "Header and theme switch",
+      "kind": "nav",
+      "refersTo": "button",
+      "description": "Sticky window-fill header: wordmark, live state dot, totals, Auto/Light/Dark switch.",
+      "html": "<header class=\"ds-top\"><div class=\"ds-brand\"><span class=\"ds-mark\">rim-sentinel</span><span class=\"ds-state\"><span class=\"ds-dot\"></span>newest scan 10 min ago</span></div><div class=\"ds-theme\"><button aria-pressed=\"true\">Auto</button><button aria-pressed=\"false\">Light</button><button aria-pressed=\"false\">Dark</button></div></header>",
+      "css": ":root{color-scheme:dark;--ground:#0c0f12;--win:#15191d;--win-line:#616c7a;--section:#2a2b2c;--section-line:#42464b;--rule:#23282e;--text:#e2e2e2;--muted:#a6acb3;--faint:#8a9199;--option:#ccd9ff;--option-hover:#ffec6e;--selected:#524736;--name:#d09b61;--alert:#cc7373;--gain:#ccc487;--first:#78b0d8;--neutral:#afb0b9;--sans:\"Segoe UI\",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:ui-monospace,\"SF Mono\",SFMono-Regular,Menlo,Consolas,monospace}.ds-top{font:14px/1.45 var(--sans);color:var(--text);background:var(--win);border-bottom:1px solid var(--win-line);padding:10px 20px;display:flex;align-items:center;justify-content:space-between;gap:16px}.ds-brand{display:flex;align-items:baseline;gap:16px}.ds-mark{font-weight:700;font-size:16px;letter-spacing:.01em}.ds-state{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}.ds-dot{width:8px;height:8px;border-radius:50%;background:#9fd38a}.ds-theme{display:inline-flex;border:1px solid var(--win-line)}.ds-theme button{font:inherit;font-size:12px;color:var(--option);background:transparent;border:0;border-radius:0;padding:3px 10px;cursor:pointer}.ds-theme button+button{border-left:1px solid var(--section-line)}.ds-theme button:hover{color:var(--option-hover)}.ds-theme button:focus-visible{outline:2px solid var(--option-hover);outline-offset:2px}.ds-theme button[aria-pressed=\"true\"]{color:var(--text);background:var(--selected)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Colony's Own Letters",
+    "overview": "The console borrows RimWorld's interface language instead of a monitoring dashboard's. Every scanned mod version is a letter, and its level is told the way the game tells it: a red letter is a threat, a yellow one is a setback, a blue one is good news, a grey one is nothing much. A RimWorld player reads a row's urgency from colour before reading a word, and a screenshot passed to someone outside the project still reads as the game reporting on a mod.\n\nThe world is the game's windows: a near-black window fill framed by a 1px slate border, section bands in flat grey, clickable text in the pale option blue that turns yellow under the pointer, and the brown the game uses for a selected option. It is dense and flat. Rows are compact, corners are square, and nothing lifts off the page except the details window, which opens over a dimmed feed the way a game dialog does. The light theme keeps the same grammar on a paper-grey ground with every letter colour deepened for contrast.\n\nProvenance: the dark theme's colour values are taken from RimWorld's own UI and letter definitions (window fill 21,25,29; border 97,108,122; section grey 42,43,44; option text 204,217,255; selected option 82,71,54; letter colours ThreatBig 204,115,115, NegativeEvent 204,196,135, PositiveEvent 120,176,216, NeutralEvent 175,176,185; name colour #d09b61). Only colours are borrowed. No Ludeon texture, icon, font or art ships in the console; the envelope is drawn here as inline SVG.",
+    "keyCharacteristics": [
+      "Level is carried by the four letter colours, on a word, an envelope and (for alert and gain) a row tint.",
+      "Square corners and 1px borders throughout; the only round shape is the live-state dot.",
+      "Option-blue interactive text that turns yellow on hover, as the game's menus do.",
+      "Flat surfaces; one shadow, on the details window.",
+      "Two themes from one set of `light-dark()` custom properties: auto follows the system, the header switch pins one."
+    ],
+    "rules": [
+      {
+        "name": "The Letter Colour Rule",
+        "body": "Each letter colour keeps one meaning: red is a threat (alert rows, a failed poll), yellow a setback (gained rows, a stale scan), blue news (first-seen rows, new rows waiting), grey nothing much. None is used for decoration, branding or emphasis.",
+        "section": "colors"
+      },
+      {
+        "name": "The Colours-Only Rule",
+        "body": "Values may come from the game's UI and letter definitions; textures, icons, fonts and art may not.",
+        "section": "colors"
+      },
+      {
+        "name": "The Option Text Rule",
+        "body": "Clickable text is option blue at rest and menu yellow under the pointer. A pressed or selected control turns to plain text colour on the selected brown.",
+        "section": "colors"
+      },
+      {
+        "name": "The Word Not Badge Rule",
+        "body": "A level is a coloured uppercase word in its own column, never a filled pill or badge.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Window Rule",
+        "body": "Only the details window casts a shadow, and the feed dims behind it. Nothing else lifts.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** take every colour from the `light-dark()` custom properties in `app.css`, so both themes stay in step.",
+      "**Do** give a new level or event its colour from the four letter colours by meaning: threat red for alert, setback yellow for gained, good-news blue for first seen, quiet grey otherwise.",
+      "**Do** keep corners square and borders at 1px, with the slate border on window frames and section line inside them.",
+      "**Do** make clickable text option blue at rest and menu yellow on hover, with the 2px yellow focus outline.",
+      "**Do** keep quiet rows quiet: faint level word, faint envelope, muted 500-weight title, no tint.",
+      "**Do** use monospace only for text that comes from mod files or the scanner's keys."
+    ],
+    "donts": [
+      "**Don't** use a letter colour outside its meaning, including for branding or emphasis.",
+      "**Don't** ship Ludeon textures, icons, fonts or art; colour values are the only thing borrowed.",
+      "**Don't** round corners or put levels in filled pills or badges.",
+      "**Don't** add shadows outside the details window.",
+      "**Don't** tint first-seen or quiet rows; only alert and gain rows get a fill."
+    ]
+  }
+}

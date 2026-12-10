@@ -268,6 +268,21 @@ the first versions were sent; `rim-sentinel sizes` fills it in for those, from l
 from Steam's current record of the item, which can size only the item's current version.
 
 ## Limits
+### A live feed of the schema
+
+```bash
+SUPABASE_ENV=~/.config/rimworld-logs-db/env python -m rim_sentinel.console
+```
+
+serves a page at `http://127.0.0.1:5310/` listing each version as it reaches Supabase, newest
+first: what it gained over the item's previous version (worked out with the scanner's own
+comparison, so a row says what the scan said), and its capabilities, assemblies and About.xml
+fields on request. Filters pick out alerts, gains, first-seen items and versions with nothing
+new. The server polls Supabase every 30 seconds (`--interval`) and keeps the secret key to
+itself; it listens on loopback only and answers only requests addressed to localhost.
+`--port`, `--backlog` (versions loaded at start, default 500) and `--env` (instead of
+`SUPABASE_ENV`) change the rest.
+
 
 - Files skipped by extension are never read. A payload hidden in a `.png` is found only through
   the loader that reads it, which the scan flags in the assembly that holds it.
