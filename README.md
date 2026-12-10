@@ -245,8 +245,9 @@ The timer starts a run 5 minutes after the last one ends, so runs never overlap,
 25 minutes. Under WSL the timer fires only while WSL is running.
 
 To install on another machine over SSH instead, `deploy/deploy.sh` copies the code and tools to
-`~/rim-sentinel` there and installs the same units. It refuses while a run is going, since a run
-uses the files it replaces.
+`~/rim-sentinel` there and installs the same units. It first runs the self-test on the machine
+you run it on, which therefore needs the .NET runtime and Python 3.11 or later too. It refuses
+when the self-test fails, and while a run is going, since a run uses the files it replaces.
 
 ```bash
 deploy/deploy.sh --host HOST --key-file path/to/steam-api-key   # copy to ~/rim-sentinel, install the units
