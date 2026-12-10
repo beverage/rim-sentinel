@@ -77,9 +77,17 @@ class Store:
         """Finished versions done at or after `since` (epoch seconds), oldest first."""
         return self.db.execute(FINISHED + " AND v.done>=? ORDER BY v.done, CAST(v.id AS INTEGER)", (since,)).fetchall()
 
-    def finished_newest(self, n):
-        """The `n` finished versions done last, newest first."""
-        return self.db.execute(FINISHED + " ORDER BY v.done DESC, CAST(v.id AS INTEGER) LIMIT ?", (n,)).fetchall()
+    def finished_between(self, start, end=None):
+        """Finished versions done at or after `start` and before `end` (epoch seconds; None: no
+        end), oldest first."""
+        if end is None:
+            return self.finished_since(start)
+        return self.db.execute(FINISHED + " AND v.done>=? AND v.done<? ORDER BY v.done, CAST(v.id AS INTEGER)",
+                               (start, end)).fetchall()
+
+    def first_finished(self):
+        """When the earliest finished version was done (epoch seconds), or None."""
+        return self.db.execute("SELECT MIN(done) FROM versions WHERE status IN ('scanned','carried')").fetchone()[0]
 
     def finished_of(self, ids):
         """Every finished version of the items `ids`."""

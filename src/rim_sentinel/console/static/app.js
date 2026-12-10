@@ -1,5 +1,9 @@
 // The feed page. Every string from a mod (title, About.xml fields, file names) is set as text,
 // never parsed as markup: the mods this watches are the untrusted party.
+//
+// The page shows one time window, by scan time. The server sends its rows a page at a time,
+// newest first, and its counts over the whole window; the page holds only the rows it has loaded,
+// and asks for the next page before the reader reaches the end of them.
 "use strict";
 
 const ASK_MS = 4000;
@@ -10,7 +14,10 @@ const ASK_TIMEOUT_MS = 10000;
 const STALE_MS = 30000;
 const QUIET_AMBER_MIN = 30;
 const QUIET_RED_MIN = 120;
-const KEEP = 1500;
+const PAGE_ROWS = 50;
+// The next page loads once the end of the list is this close below the bottom of the screen.
+const PREFETCH_PX = 1600;
+const SEARCH_MS = 250;
 
 const LEVELS = {
   alert: { label: "Alert", tab: "Alerts" },
@@ -20,6 +27,7 @@ const LEVELS = {
   quiet: { label: "No gain", tab: null },
   carried: { label: "Code unchanged", tab: null },
 };
+// The server counts and filters by the same tests.
 const TABS = [
   { id: "all", label: "All", has: () => true },
   { id: "alert", label: "Alerts", has: (e) => e.level === "alert" },
@@ -29,7 +37,22 @@ const TABS = [
   { id: "first", label: "First seen", has: (e) => seen(e) === "first" },
   { id: "quiet", label: "Quiet", has: (e) => e.level === "quiet" || e.level === "carried" },
 ];
-const LETTERS = 7;
+// The histogram's stack, bottom to top as drawn: each version once, by level.
+const STACK = [
+  { id: "quiet", label: "Quiet" },
+  { id: "first", label: "First seen" },
+  { id: "new", label: "New" },
+  { id: "gain", label: "Gained" },
+  { id: "alert", label: "Alert" },
+];
+const RANGES = [
+  { id: "1h", label: "1 h", name: "Last hour" },
+  { id: "24h", label: "24 h", name: "Last 24 hours" },
+  { id: "7d", label: "7 d", name: "Last 7 days" },
+  { id: "30d", label: "30 d", name: "Last 30 days" },
+  { id: "all", label: "All", name: "All time" },
+];
+const DEFAULT_RANGE = "24h";
 // Plain names for the capability classes the alert readout counts; any other class shows its key.
 const CLASS_NAME = {
   process: "Process calls",
@@ -53,18 +76,35 @@ const EVENT_LABEL = {
 const state = {
   boot: null,
   seq: 0,
-  entries: new Map(),
   status: null,
   serverUp: null,
   asking: false,
   askedAt: 0,
   askTimer: 0,
+  // The window: { range: "24h" } (the last 24 hours, live), { range: "all" }, { from, to } (fixed)
+  // or { from, to: null } (live since a time). Epoch seconds.
+  win: { range: DEFAULT_RANGE },
   tab: "all",
   q: "",
+  // Bumped whenever the window, tab or search changes, so an answer for the last one is dropped.
+  gen: 0,
+  ready: false,
+  rows: new Map(),
+  last: null,
+  cursor: null,
+  more: false,
+  waiting: false,
+  // How far back the server's history reached when it answered the last page: older history
+  // loaded since then may hold rows past the end of the list.
+  pageCovered: null,
+  paging: false,
+  summary: null,
+  sumId: "",
   sel: null,
   fresh: new Set(),
   unseen: 0,
-  loaded: false,
+  drag: null,
+  searchTimer: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -215,109 +255,548 @@ function summary(e) {
   return `${who} ${verb} ${flagged}${more.length ? `, plus ${listWords(more)}` : ""}.${tail}`;
 }
 
+// ---- the window -------------------------------------------------------------------------------
+
+function spanSeconds(id) {
+  const m = /^(\d+)([mhd])$/.exec(id || "");
+  return m && Number(m[1]) ? Number(m[1]) * { m: 60, h: 3600, d: 86400 }[m[2]] : null;
+}
+
+// A length of time as a range id: 86400 -> "24h", 7 days -> "7d".
+function spanId(seconds) {
+  if (seconds % 86400 === 0 && seconds >= 7 * 86400) return `${seconds / 86400}d`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+  return `${Math.max(1, Math.round(seconds / 60))}m`;
+}
+
+// The window in epoch seconds. A live one ends at the next whole minute, so the counts the server
+// keeps for it stay the same for a minute and any number of tabs share them.
+function resolve(win = state.win) {
+  const now = Math.ceil(Date.now() / 60000) * 60;
+  if (win.range === "all") return { from: 0, to: now, live: true };
+  if (win.range) return { from: now - spanSeconds(win.range), to: now, live: true };
+  if (win.to == null) return { from: win.from, to: now, live: true };
+  return { from: win.from, to: win.to, live: false };
+}
+
+function stamp(sec, withYear = false) {
+  const d = new Date(sec * 1000);
+  const o = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+  if (withYear || d.getFullYear() !== new Date().getFullYear()) o.year = "numeric";
+  return d.toLocaleString([], o);
+}
+
+function windowName(win = state.win) {
+  if (win.range) {
+    const preset = RANGES.find((r) => r.id === win.range);
+    if (preset) return preset.name;
+    const s = spanSeconds(win.range);
+    if (s % 86400 === 0) return `Last ${s / 86400} days`;
+    if (s % 3600 === 0) return `Last ${s / 3600} hours`;
+    return `Last ${s / 60} minutes`;
+  }
+  if (win.to == null) return `Since ${stamp(win.from)}`;
+  return `${stamp(win.from)} – ${stamp(win.to)}`;
+}
+
+function isoMinute(sec) {
+  return `${new Date(sec * 1000).toISOString().slice(0, 16)}Z`;
+}
+
+function parseIso(s) {
+  const t = Date.parse(s || "");
+  return Number.isFinite(t) ? Math.floor(t / 1000) : null;
+}
+
+// The address keeps the window, tab and search, so a reload or a shared link shows the same view.
+function readUrl() {
+  const p = new URLSearchParams(location.search);
+  const from = parseIso(p.get("from"));
+  const to = parseIso(p.get("to"));
+  const range = p.get("range");
+  if (from != null && (to == null || to > from)) state.win = { from, to };
+  else if (range === "all" || spanSeconds(range)) state.win = { range };
+  const tab = p.get("tab");
+  if (TABS.some((t) => t.id === tab)) state.tab = tab;
+  state.q = (p.get("q") || "").slice(0, 200);
+  $("search").value = state.q;
+}
+
+function writeUrl() {
+  const p = new URLSearchParams();
+  const w = state.win;
+  if (w.range) {
+    if (w.range !== DEFAULT_RANGE) p.set("range", w.range);
+  } else {
+    p.set("from", isoMinute(w.from));
+    if (w.to != null) p.set("to", isoMinute(w.to));
+  }
+  if (state.tab !== "all") p.set("tab", state.tab);
+  if (state.q.trim()) p.set("q", state.q.trim());
+  const s = p.toString();
+  history.replaceState(null, "", s ? `?${s}` : location.pathname);
+}
+
+function viewParams(extra = {}) {
+  const w = resolve();
+  // Bars of an hour or more start on the page's hours and days, by its offset from UTC today, so
+  // across a daylight-saving change they are an hour off on the far side of it.
+  const p = new URLSearchParams({
+    from: String(w.from), to: String(w.to), live: w.live ? "1" : "0", tab: state.tab,
+    tzo: String(-new Date().getTimezoneOffset()),
+  });
+  if (state.q.trim()) p.set("q", state.q.trim());
+  for (const [k, v] of Object.entries(extra)) if (v != null) p.set(k, String(v));
+  return p;
+}
+
+function setWindow(win) {
+  state.win = win;
+  $("custom").hidden = true;
+  $("custom-toggle").setAttribute("aria-expanded", "false");
+  load();
+}
+
+// Back or forward by the window's own length. A step forward that ends within one bar of now
+// makes the window live again: the live window the steps back started from, or else the last
+// stretch of the same length. A fixed window keeps that live window as `origin`.
+function step(dir) {
+  const w = resolve();
+  const len = w.to - w.from;
+  const origin = state.win.origin || (w.live ? state.win : null);
+  if (dir < 0) return setWindow({ from: w.from - len, to: w.from, origin });
+  const slot = state.summary ? state.summary.slot : 300;
+  if (w.to + len >= Date.now() / 1000 - slot) return setWindow(origin || { range: spanId(len) });
+  return setWindow({ from: w.to, to: w.to + len, origin });
+}
+
 // ---- data -------------------------------------------------------------------------------------
+
+// The server's order: newest scan first, then newest upload, then key.
+function cmp(a, b) {
+  if (a.t !== b.t) return b.t - a.t;
+  if (a.u !== b.u) return b.u - a.u;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+function sorted() {
+  return [...state.rows.values()].sort(cmp);
+}
+
+// True once every row of the view is loaded.
+function atEnd() {
+  return !state.more && !state.waiting;
+}
+
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// The first page of the view, with its counts. Every change of window, tab or search starts here.
+async function load() {
+  const gen = ++state.gen;
+  clearTimeout(state.searchTimer);
+  state.q = $("search").value.slice(0, 200);
+  state.ready = false;
+  state.paging = true;
+  writeUrl();
+  renderRange();
+  renderTabs();
+  try {
+    const data = await getJson(`/api/page?${viewParams({ limit: PAGE_ROWS })}`);
+    if (gen !== state.gen) return;
+    state.boot = data.status.boot;
+    state.status = data.status;
+    state.serverUp = true;
+    state.rows = new Map(data.rows.map((e) => [e.key, e]));
+    state.last = data.rows.length ? data.rows[data.rows.length - 1] : null;
+    state.cursor = data.cursor;
+    state.more = data.more;
+    state.waiting = data.waiting;
+    state.pageCovered = data.covered;
+    state.seq = data.seq;
+    state.fresh.clear();
+    state.ready = true;
+    state.paging = false;
+    applySummary(data.summary);
+    render([], { top: true });
+    fill();
+  } catch (err) {
+    if (gen !== state.gen) return;
+    state.serverUp = false;
+    state.paging = false;
+    setTimeout(() => { if (gen === state.gen && !state.ready) load(); }, ASK_MS);
+  } finally {
+    renderStatus();
+  }
+}
+
+// The next page of the view. Rows already held (an arrival, say) are replaced, not doubled.
+async function loadMore(limit = PAGE_ROWS) {
+  if (!state.ready || state.paging || (!state.more && !state.waiting)) return false;
+  const gen = state.gen;
+  state.paging = true;
+  renderMore();
+  try {
+    const data = await getJson(`/api/page?${viewParams({ limit, cursor: state.cursor })}`);
+    if (gen !== state.gen) return false;
+    for (const e of data.rows) state.rows.set(e.key, e);
+    if (data.rows.length) state.last = data.rows[data.rows.length - 1];
+    state.cursor = data.cursor;
+    state.more = data.more;
+    state.waiting = data.waiting;
+    state.pageCovered = data.covered;
+    state.paging = false;
+    if (data.rows.length) render([]);
+    else renderMore();
+    return data.rows.length > 0;
+  } catch (err) {
+    if (gen === state.gen) state.serverUp = false;
+    return false;
+  } finally {
+    if (gen === state.gen) {
+      state.paging = false;
+      renderMore();
+    }
+  }
+}
+
+// Load pages until the list reaches past the bottom of the screen, or the view runs out.
+async function fill() {
+  for (let i = 0; i < 20 && state.more && !state.paging; i++) {
+    const more = $("more");
+    if (!more || more.getBoundingClientRect().top > window.innerHeight + PREFETCH_PX) return;
+    if (!(await loadMore())) return;
+  }
+}
 
 function askSoon(ms) {
   clearTimeout(state.askTimer);
   state.askTimer = setTimeout(ask, ms);
 }
 
+// What changed in the view since the last answer, and its counts when they changed.
 async function ask() {
   if (state.asking) return;
   state.asking = true;
-  let again = false;
+  const gen = state.gen;
   try {
-    const r = await fetch(`/api/feed?after=${state.seq}`,
-      { cache: "no-store", signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const data = await r.json();
+    if (!state.ready) return;
+    // Changes to rows past the end of the list come with their page, so the server leaves them out.
+    const sent = state.cursor;
+    const upto = atEnd() ? null : sent || "top";
+    const data = await getJson(`/api/feed?${viewParams({ after: state.seq, have: state.sumId, upto })}`);
     if (state.boot && data.status.boot !== state.boot) {
       // The server restarted: its sequence numbers started again, so start again with it. Its rows
-      // are a reload, not news, so none of them counts as arrived.
-      state.entries.clear();
-      state.fresh.clear();
-      state.seq = 0;
+      // are a reload, not news.
       state.boot = data.status.boot;
-      state.loaded = false;
-      render([]);
-      again = true;
+      state.status = data.status;
+      state.sumId = "";
+      load();
       return;
     }
     state.boot = data.status.boot;
-    state.serverUp = true;
     state.status = data.status;
-    const arrived = [];
-    for (const e of data.entries) {
-      if (!state.entries.has(e.key) && state.loaded) arrived.push(e.key);
-      state.entries.set(e.key, e);
-    }
-    state.seq = data.seq;
-    if (state.entries.size > KEEP) trim();
-    const first = !state.loaded && state.status.last_ok_at;
-    if (data.entries.length || first) {
-      state.loaded = state.loaded || Boolean(state.status.last_ok_at);
+    state.serverUp = true;
+    if (gen !== state.gen || !state.ready) return;
+    const arrived = applyChanges(data.changed, data.gone);
+    // A page loaded while this was asked may hold rows changed before this answer and past the end
+    // it was asked for; ask again from the same point so their changes come too.
+    if (state.cursor === sent) state.seq = data.seq;
+    if (data.summary) applySummary(data.summary);
+    if (arrived) {
       for (const k of arrived) state.fresh.add(k);
       if (arrived.length && document.hidden) state.unseen += arrived.length;
       render(arrived);
       if (arrived.length) setTimeout(() => { for (const k of arrived) state.fresh.delete(k); }, 6000);
+    }
+    // Rows past the end of the list may be there now: older history loaded since its last page,
+    // or the rows the window counts while the list is still empty (an arrival, say).
+    const counted = state.summary ? state.summary.tabs[state.tab] : 0;
+    if (state.waiting && !state.paging
+      && (data.status.covered !== state.pageCovered || (!state.rows.size && counted > 0))) {
+      loadMore().then(fill);
     }
   } catch (err) {
     state.serverUp = false;
   } finally {
     state.asking = false;
     state.askedAt = Date.now();
-    askSoon(again ? 0 : ASK_MS);
+    askSoon(ASK_MS);
     renderStatus();
   }
 }
 
-function trim() {
-  const keep = sorted().slice(0, KEEP);
-  const keys = new Set(keep.map((e) => e.key));
-  for (const k of state.entries.keys()) if (!keys.has(k)) state.entries.delete(k);
+// Folds the server's changes into the loaded rows. A changed row is taken when it is loaded
+// already, or the list is whole, or it sorts above the list's last row; one further down arrives
+// with its page. Returns the keys of rows new above the top of the list, or null when nothing
+// loaded changed.
+function applyChanges(changed, gone) {
+  let touched = false;
+  for (const k of gone) touched = state.rows.delete(k) || touched;
+  const top = sorted()[0] || null;
+  const arrived = [];
+  for (const e of changed) {
+    const had = state.rows.has(e.key);
+    if (!had && !atEnd() && !(state.last && cmp(e, state.last) < 0)) continue;
+    if (!had && (!top || cmp(e, top) < 0)) arrived.push(e.key);
+    state.rows.set(e.key, e);
+    touched = true;
+  }
+  return touched ? arrived : null;
 }
 
-function sorted() {
-  return [...state.entries.values()].sort((a, b) =>
-    (b.scanned_at || "").localeCompare(a.scanned_at || "") || (b.uploaded_at || "").localeCompare(a.uploaded_at || ""));
+function applySummary(s) {
+  if (!s) return;
+  state.summary = s;
+  state.sumId = s.id;
+  renderTabs();
+  renderHist();
+  renderNote();
+  renderReadout();
+  renderLetters();
+  updateTitle();
 }
 
+// The page's own copy of the server's search, for a row it already holds.
 function matches(e, q) {
   if (!q) return true;
   const hay = [e.title, e.name, e.package_id, e.author, String(e.workshop_id), e.hcontent,
-    ...e.capabilities.map((c) => c[0]), ...e.assemblies].join("\n").toLowerCase();
+    ...e.capabilities.map((c) => c[0]), ...e.assemblies].map((x) => x || "").join("\n").toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
 
-// ---- rendering ----------------------------------------------------------------------------------
+// ---- rendering: the window, its counts and histogram ---------------------------------------------
 
-function renderTabs(all) {
+function renderRange() {
+  const presets = $("presets");
+  presets.replaceChildren();
+  for (const r of RANGES) {
+    const b = el("button", null, r.label);
+    b.type = "button";
+    b.title = r.name;
+    b.setAttribute("aria-pressed", String(state.win.range === r.id));
+    b.addEventListener("click", () => setWindow({ range: r.id }));
+    presets.append(b);
+  }
+  const w = resolve();
+  $("range-name").textContent = windowName();
+  $("live").hidden = !w.live;
+  // All time has nowhere to step; a live window has no later one.
+  $("back").disabled = state.win.range === "all";
+  $("fwd").disabled = w.live;
+}
+
+function renderTabs() {
   const nav = $("filters");
   nav.replaceChildren();
+  const counts = state.ready && state.summary ? state.summary.tabs : null;
   for (const t of TABS) {
     const b = el("button", "tab");
     b.type = "button";
     b.setAttribute("aria-pressed", String(state.tab === t.id));
-    const n = all.filter(t.has).length;
+    const n = counts ? counts[t.id] : null;
     if (t.id === "alert" && n) b.classList.add("tab-alert");
-    b.append(el("span", null, t.label), el("span", "tab-n", String(n)));
+    b.append(el("span", null, t.label), el("span", "tab-n", n == null ? "–" : n.toLocaleString()));
     b.addEventListener("click", () => {
+      if (state.tab === t.id) return;
       state.tab = t.id;
-      render([], { top: true });
+      load();
     });
     nav.append(b);
   }
 }
 
-// A new filter or search starts at the top of its list; an arrival keeps the row you were reading
-// where it was.
-function render(arrived, { top = false } = {}) {
-  const all = sorted();
-  renderTabs(all);
-  const tab = TABS.find((t) => t.id === state.tab);
-  const q = state.q.trim().toLowerCase();
-  const shown = all.filter((e) => tab.has(e) && matches(e, q));
+// A bin's time as the histogram labels it: the clock for bins within a day, the date for days.
+function binLabel(t, slot, withDay) {
+  const d = new Date(t * 1000);
+  if (slot >= 86400) return d.toLocaleDateString([], { day: "numeric", month: "short" });
+  const clockText = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return withDay ? `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${clockText}` : clockText;
+}
 
+function binTotal(b) {
+  return STACK.reduce((n, s) => n + b[s.id], 0);
+}
+
+function renderHist() {
+  const s = state.summary;
+  const hist = $("hist");
+  const axis = $("hist-axis");
+  hist.replaceChildren();
+  axis.replaceChildren();
+  if (!s) return;
+  const max = Math.max(1, ...s.bins.map(binTotal));
+  const span = s.to - s.bins[0].t;
+  const withDay = s.slot < 86400 && span > 86400;
+  s.bins.forEach((b, i) => {
+    const total = binTotal(b);
+    const bar = el("div", "bar");
+    bar.dataset.i = String(i);
+    const col = el("div", "col");
+    col.style.height = `${(total / max) * 100}%`;
+    for (const part of STACK) {
+      if (!b[part.id]) continue;
+      const seg = el("div", `seg seg-${part.id}`);
+      seg.style.height = `${(b[part.id] / total) * 100}%`;
+      col.append(seg);
+    }
+    bar.append(col);
+    const end = Math.min(b.t + s.slot, s.to);
+    const parts = STACK.filter((p) => b[p.id]).reverse().map((p) => `${b[p.id]} ${p.label.toLowerCase()}`);
+    bar.title = `${binLabel(b.t, s.slot, true)} – ${binLabel(end, s.slot, false)}: ` +
+      `${total} version${total === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""}. ` +
+      "Click or drag across bars to zoom in.";
+    hist.append(bar);
+  });
+  hist.setAttribute("aria-label", `${s.versions.toLocaleString()} versions over ${windowName()}, ` +
+    `in ${s.bins.length} bars of ${s.slot >= 86400 ? `${s.slot / 86400} day` : s.slot >= 3600 ? `${s.slot / 3600} h` : `${s.slot / 60} min`}`);
+  const first = el("span", null, binLabel(s.bins[0].t, s.slot, withDay));
+  const last = el("span", null, s.live ? "now" : binLabel(s.to, s.slot, withDay));
+  axis.append(first, last);
+}
+
+function renderNote() {
+  const s = state.summary;
+  const note = $("range-note");
+  note.replaceChildren();
+  if (!s) return;
+  const n = (v) => v.toLocaleString();
+  // The totals are the tab's, like the bars above them.
+  note.append(el("span", "strong", `${n(s.versions)} version${s.versions === 1 ? "" : "s"}`),
+    ` of ${n(s.mods)} mod${s.mods === 1 ? "" : "s"}`);
+  const tab = TABS.find((t) => t.id === s.tab);
+  if (tab && tab.id !== "all") note.append(` in ${tab.label}`);
+  if (state.q.trim()) note.append(" matching the search");
+  if (state.win.range === "all" && s.first_scan) note.append(` since rim-sentinel's first scan, ${stamp(s.first_scan, true)}`);
+  if (s.partial) {
+    note.append(el("span", "loading", s.covered
+      ? ` Loading older history: counted back to ${stamp(s.covered)} so far.`
+      : " Loading."));
+  }
+}
+
+// The window's legend: what each colour in the histogram counts.
+function renderLegend() {
+  const ul = $("legend");
+  ul.replaceChildren();
+  for (const part of [...STACK].reverse()) {
+    const li = el("li");
+    li.append(el("span", `swatch seg-${part.id}`), part.label);
+    ul.append(li);
+  }
+}
+
+// Drag across bars (or click one) to make the bins picked the window. Ending on the last bar of a
+// live window keeps it live.
+function initHist() {
+  const hist = $("hist");
+  const barAt = (x, y) => document.elementFromPoint(x, y)?.closest(".bar");
+  const mark = () => {
+    const { a, b } = state.drag;
+    for (const n of hist.children) {
+      const i = Number(n.dataset.i);
+      n.classList.toggle("pick", i >= Math.min(a, b) && i <= Math.max(a, b));
+    }
+  };
+  hist.addEventListener("pointerdown", (ev) => {
+    const bar = ev.target.closest(".bar");
+    if (!bar || ev.button !== 0) return;
+    ev.preventDefault();
+    hist.setPointerCapture(ev.pointerId);
+    state.drag = { a: Number(bar.dataset.i), b: Number(bar.dataset.i) };
+    mark();
+  });
+  hist.addEventListener("pointermove", (ev) => {
+    if (!state.drag) return;
+    const bar = barAt(ev.clientX, ev.clientY);
+    if (bar && hist.contains(bar)) {
+      state.drag.b = Number(bar.dataset.i);
+      mark();
+    }
+  });
+  const end = (ev) => {
+    if (!state.drag) return;
+    const { a, b } = state.drag;
+    state.drag = null;
+    for (const n of hist.children) n.classList.remove("pick");
+    if (ev.type === "pointercancel" || !state.summary) return;
+    const s = state.summary;
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    const from = s.bins[lo].t;
+    const to = s.bins[hi].t + s.slot;
+    setWindow(s.live && hi === s.bins.length - 1 ? { from, to: null } : { from, to });
+  };
+  hist.addEventListener("pointerup", end);
+  hist.addEventListener("pointercancel", end);
+}
+
+function initRange() {
+  $("back").addEventListener("click", () => step(-1));
+  $("fwd").addEventListener("click", () => step(1));
+  const form = $("custom");
+  const toggle = $("custom-toggle");
+  toggle.addEventListener("click", () => {
+    const open = form.hidden;
+    form.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    const w = resolve();
+    $("custom-from").value = localInput(w.from || (state.summary && state.summary.start) || w.to - 86400);
+    $("custom-to").value = w.live ? "" : localInput(w.to);
+    $("custom-error").textContent = "";
+    $("custom-from").focus();
+  });
+  for (const id of ["custom-from", "custom-to"]) {
+    $(id).addEventListener("input", () => { $("custom-error").textContent = ""; });
+  }
+  $("custom-cancel").addEventListener("click", () => {
+    form.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+  });
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const from = fromLocalInput($("custom-from").value);
+    const to = fromLocalInput($("custom-to").value);
+    const error = $("custom-error");
+    if (from == null || Number.isNaN(from)) {
+      error.textContent = "Enter when the window starts.";
+      return;
+    }
+    if (Number.isNaN(to)) {
+      error.textContent = "Enter a valid end, or leave it empty for now.";
+      return;
+    }
+    if (to != null && to <= from) {
+      error.textContent = "The end must come after the start.";
+      return;
+    }
+    setWindow({ from, to });
+  });
+}
+
+function localInput(sec) {
+  const d = new Date(sec * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// A datetime-local value as epoch seconds: null when empty, NaN when unreadable.
+function fromLocalInput(v) {
+  if (!v) return null;
+  const t = new Date(v).getTime();
+  return Number.isFinite(t) ? Math.floor(t / 1000) : NaN;
+}
+
+// ---- rendering: the list --------------------------------------------------------------------------
+
+// A new window, tab or search starts at the top of its list; an arrival keeps the row you were
+// reading where it was.
+function render(arrived, { top = false } = {}) {
+  const shown = sorted();
   const feed = $("feed");
   const anchor = !top && window.scrollY > 120 ? firstVisible() : null;
   const before = anchor ? anchor.node.getBoundingClientRect().top : 0;
@@ -333,9 +812,11 @@ function render(arrived, { top = false } = {}) {
     }
     frag.append(row(e));
   }
-  if (!shown.length) frag.append(empty(all.length));
+  if (!shown.length) frag.append(empty());
+  frag.append(moreBox());
   feed.replaceChildren(frag);
-  feed.setAttribute("aria-busy", String(!state.loaded));
+  feed.setAttribute("aria-busy", String(!state.ready || state.paging));
+  watchMore();
 
   if (top) {
     window.scrollTo(0, 0);
@@ -344,11 +825,7 @@ function render(arrived, { top = false } = {}) {
     const again = feed.querySelector(`[data-key="${CSS.escape(anchor.key)}"]`);
     if (again) window.scrollBy(0, again.getBoundingClientRect().top - before);
   }
-  const offscreen = arrived.filter((k) => shown.some((e) => e.key === k)).length;
-  updateJump(window.scrollY > 120 ? offscreen : 0);
-  renderReadout(all);
-  renderLetters(all);
-  updateTitle();
+  updateJump(window.scrollY > 120 ? arrived.length : 0);
 }
 
 function firstVisible() {
@@ -364,19 +841,65 @@ function isLocal() {
   return Boolean(state.status && state.status.source === "local");
 }
 
-function empty(total) {
+function empty() {
   const box = el("div", "empty");
-  if (!state.loaded) {
-    box.append(el("p", null, "Loading the newest scans."));
-  } else if (!total) {
-    box.append(el("p", null, isLocal()
-      ? "No finished scans in the state file yet. Rows appear here as rim-sentinel scans versions."
-      : "Nothing in the mods schema yet. Rows appear here as rim-sentinel syncs them."));
+  const s = state.summary;
+  let text;
+  if (!state.ready) text = "Loading.";
+  else if (state.waiting) text = "Loading the history this window covers.";
+  else if (s && s.tabs.all === 0 && !state.q.trim()) {
+    const none = state.status && state.status.versions === 0;
+    text = !none ? "No version was scanned in this window."
+      : isLocal() ? "No finished scans in the state file yet. Rows appear here as rim-sentinel scans versions."
+        : "Nothing in the mods schema yet. Rows appear here as rim-sentinel syncs them.";
+  } else text = "No version in this window matches this filter.";
+  box.append(el("p", null, text));
+  return box;
+}
+
+// The foot of the list: where the next page loads, or why there is none.
+function moreBox() {
+  const box = el("div", "more");
+  box.id = "more";
+  if (!state.ready || !state.rows.size) return box;
+  if (state.more) {
+    const b = el("button", "btn", state.paging ? "Loading…" : "Load older");
+    b.type = "button";
+    b.addEventListener("click", () => loadMore().then(fill));
+    box.append(b);
+  } else if (state.waiting) {
+    box.append(el("p", null, "Loading older history…"));
   } else {
-    box.append(el("p", null, "No version matches this filter."));
+    const s = state.summary;
+    const start = state.win.range === "all" && s && s.first_scan
+      ? `Start of history: rim-sentinel's first scan, ${stamp(s.first_scan, true)}.`
+      : `Start of this window, ${stamp(resolve().from)}.`;
+    box.append(el("p", null, start));
   }
   return box;
 }
+
+function renderMore() {
+  const old = $("more");
+  if (!old) return;
+  old.replaceWith(moreBox());
+  watchMore();
+  $("feed").setAttribute("aria-busy", String(!state.ready || state.paging));
+}
+
+// The next page loads before the reader reaches the end of the list.
+let moreWatch = null;
+function watchMore() {
+  if (!moreWatch) {
+    moreWatch = new IntersectionObserver((seen) => {
+      if (seen.some((s) => s.isIntersecting)) fill();
+    }, { rootMargin: `0px 0px ${PREFETCH_PX}px 0px` });
+  }
+  moreWatch.disconnect();
+  const more = $("more");
+  if (more) moreWatch.observe(more);
+}
+
 
 function row(e) {
   const art = el("article", `row lvl-${e.level}`);
@@ -588,34 +1111,16 @@ function details(e) {
 
 // ---- the rail: alert readout and letters -------------------------------------------------------
 
-// One line per capability class an alert or gain named, counting versions, alerts first.
-function renderReadout(all) {
-  const counts = new Map();
-  for (const e of all) {
-    if (e.level !== "alert" && e.level !== "gain") continue;
-    const counted = new Set();
-    for (const [kind, keys] of e.events) {
-      const tone = kind === "alert" ? "alert" : "gain";
-      for (const k of keys) {
-        const cls = kind === "new-assembly" ? "new assembly" : splitKey(k).cls;
-        const id = `${tone}|${cls}`;
-        if (counted.has(id)) continue;
-        counted.add(id);
-        counts.set(id, (counts.get(id) || 0) + 1);
-      }
-    }
-  }
-  const lines = [...counts].map(([id, n]) => {
-    const [tone, cls] = id.split("|");
-    return { tone, cls, n };
-  }).sort((a, b) => (a.tone === b.tone ? b.n - a.n : a.tone === "alert" ? -1 : 1));
-
+// One line per capability class an alert or gain named in the window, counting versions, alerts
+// first. The server counts the whole window, apart from the search.
+function renderReadout() {
+  const lines = state.summary ? state.summary.readout : [];
   const ul = $("readout");
   ul.replaceChildren();
   const box = ul.parentElement;
   box.querySelector("p")?.remove();
   if (!lines.length) {
-    box.append(el("p", null, state.loaded ? "No version in the loaded rows gained an alert." : "Loading."));
+    box.append(el("p", null, state.summary ? "No version in this window gained an alert." : "Loading."));
     return;
   }
   for (const { tone, cls, n } of lines) {
@@ -628,7 +1133,7 @@ function renderReadout(all) {
       state.tab = tone === "alert" ? "alert" : "gain";
       state.q = cls;
       $("search").value = cls;
-      render([], { top: true });
+      load();
     });
     const li = el("li");
     li.append(b);
@@ -636,10 +1141,10 @@ function renderReadout(all) {
   }
 }
 
-// The newest alerts and gains as the game's letter stack: newest at the foot.
-function renderLetters(all) {
+// The window's newest alerts and gains as the game's letter stack: newest at the foot.
+function renderLetters() {
   const list = $("letters");
-  const picked = all.filter((e) => e.level === "alert" || e.level === "gain").slice(0, LETTERS).reverse();
+  const picked = state.summary ? [...state.summary.letters].reverse() : [];
   list.replaceChildren();
   const box = list.parentElement;
   box.querySelector("p")?.remove();
@@ -675,14 +1180,18 @@ function cross() {
   return svg;
 }
 
-// Brings a version's row into view, clearing a filter that hides it, and marks it for a moment.
-function showRow(e) {
+// Brings a version's row into view: clears a tab or search that hides it, loads pages down to it,
+// and marks it for a moment.
+async function showRow(e) {
   const tab = TABS.find((t) => t.id === state.tab);
   if (!tab.has(e) || !matches(e, state.q.trim().toLowerCase())) {
     state.tab = "all";
     state.q = "";
     $("search").value = "";
-    render([], { top: true });
+    await load();
+  }
+  for (let i = 0; i < 40 && !state.rows.has(e.key) && state.more; i++) {
+    if (!(await loadMore(200))) break;
   }
   const n = document.querySelector(`.row[data-key="${CSS.escape(e.key)}"]`);
   if (!n) return;
@@ -692,15 +1201,7 @@ function showRow(e) {
 }
 
 function openLetter(e) {
-  const tab = TABS.find((t) => t.id === state.tab);
-  if (!tab.has(e) || !matches(e, state.q.trim().toLowerCase())) {
-    state.tab = "all";
-    state.q = "";
-    $("search").value = "";
-    render([], { top: true });
-  }
-  const n = document.querySelector(`.row[data-key="${CSS.escape(e.key)}"]`);
-  n?.scrollIntoView({ block: "center" });
+  document.querySelector(`.row[data-key="${CSS.escape(e.key)}"]`)?.scrollIntoView({ block: "center" });
   openWindow(e);
 }
 
@@ -765,12 +1266,12 @@ function renderStatus() {
       el("span", "muted", `checked ${ago(parseTime(s.last_ok_at), now)}`),
     );
     const read = isLocal() ? "State file read" : "Supabase polled";
-    totals.title = `${read} every ${s.interval} s; this page asks the console server every ${ASK_MS / 1000} s.`;
+    totals.title = `All time, in the source. ${read} every ${s.interval} s; this page asks the console server every ${ASK_MS / 1000} s.`;
   }
 }
 
 function updateTitle() {
-  const alerts = [...state.entries.values()].filter((e) => e.level === "alert").length;
+  const alerts = state.summary ? state.summary.alerts : 0;
   const parts = [];
   if (state.unseen) parts.push(`(${state.unseen})`);
   parts.push("Rim Sentinel");
@@ -836,11 +1337,15 @@ function init() {
   }).observe(top);
   new ResizeObserver(() => root.setProperty("--bar-h", `${bar.offsetHeight}px`)).observe(bar);
   $("win").addEventListener("close", () => select(null));
-  $("search").addEventListener("input", (ev) => {
-    state.q = ev.target.value;
-    render([], { top: true });
+  // The search applies when the page loads it (load reads the box), never to an ask before that.
+  $("search").addEventListener("input", () => {
+    clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(load, SEARCH_MS);
   });
   initTheme();
+  initRange();
+  initHist();
+  renderLegend();
   $("jump").addEventListener("click", () => {
     window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   });
@@ -855,15 +1360,18 @@ function init() {
     }
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "/" && document.activeElement !== $("search") && !$("win").open) {
+    if (ev.key === "/" && document.activeElement !== $("search") && !$("win").open
+      && !(document.activeElement instanceof HTMLInputElement)) {
       ev.preventDefault();
       $("search").focus();
     }
   });
   // The header's relative times drift between answers that change nothing; redraw them alone.
   setInterval(renderStatus, 15000);
+  readUrl();
   render([]);
-  ask();
+  load();
+  askSoon(ASK_MS);
 }
 
 init();

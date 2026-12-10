@@ -1,7 +1,7 @@
 # The live feed
 
-The page in full: what each tab means, where it reads from and its options. The
-[README](../README.md#the-live-feed) has the summary.
+The page in full: what each tab means, the window of time it shows, where it reads from and its
+options. The [README](../README.md#the-live-feed) has the summary.
 
 ```bash
 PYTHONPATH=src python3 -m rim_sentinel.console
@@ -17,6 +17,17 @@ and rim-sentinel is meeting it for the first time, usually through an update. A 
 with an alert or a gain reads, for example, Alert and New, and is listed under both tabs. The
 server listens on loopback only and answers only requests addressed to localhost.
 
+The page shows one window of time: the last hour, 24 hours (the default), 7 days, 30 days, all
+time, or a range picked with Custom. The arrows step a window back and forward, and a window that
+ends now takes new versions as they arrive. Times are scan times, when rim-sentinel finished a
+version. The address bar keeps the window, the tab and the search, so a link opens the same view.
+
+The counts on the tabs cover the whole window, not only the rows loaded, and a search narrows
+them. Above the list, a bar for each stretch of the window (five minutes for an hour, an hour for
+a day, six hours for a week, a day for a month) stacks the open tab's versions by level, and the
+totals under the bars are that tab's too. Click a bar, or drag across several, to zoom to them.
+The list loads 50 rows at a time as it scrolls.
+
 It reads one of two sources, every 30 seconds (`--interval`):
 
 - **Supabase**, when `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set, from the settings file or
@@ -30,5 +41,10 @@ The state file is read as the rows `sync` would send, so for a version both sour
 page shows the same row. Supabase can also hold versions sent from another machine, and the state
 file can be ahead on titles and publication times until the next run sends them.
 
+At start the server loads the last 24 hours. When a page asks for a window that reaches further
+back, it reads older history a day at a time between reads of new versions, and the page says how
+far back it has counted meanwhile. What it has loaded stays in memory until the server stops.
+
 The repost check behind a new item's first version compares only with the items its source
-holds. `--port` and `--backlog` (versions loaded at start, default 500) change the rest.
+holds. `--port` and `--preload` (the history loaded at start: `24h` by default, or a span such
+as `90m` or `7d`, or `all`) change the rest.

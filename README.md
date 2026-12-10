@@ -252,12 +252,13 @@ PYTHONPATH=src python3 -m rim_sentinel.console
 ```
 
 serves a page at `http://127.0.0.1:5310/` listing each version rim-sentinel has finished, newest
-first, with what it gained over the item's previous version. Tabs pick out alerts, gains, new
-mods, first-seen items and versions with nothing new. It reads Supabase when `SUPABASE_URL` and
-`SUPABASE_SECRET_KEY` are set, and otherwise `state.sqlite`, in which case it runs on the
-machine that runs the scans. The server listens on loopback only.
-[docs/live-feed.md](docs/live-feed.md) has what each tab means, how the two sources differ and
-the options.
+first, with what it gained over the item's previous version. Tabs pick out alerts, gains, new mods,
+first-seen items and versions with nothing new. It shows one window of time, the last 24 hours by
+default, with the window's counts and a bar chart above the list. It reads Supabase when
+`SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set, and otherwise `state.sqlite`, in which case it
+runs on the machine that runs the scans. The server listens on loopback only.
+[docs/live-feed.md](docs/live-feed.md) has what each tab means, how the window and its chart work,
+how the two sources differ and the options.
 
 ## Limits
 

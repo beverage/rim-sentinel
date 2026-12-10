@@ -24,6 +24,32 @@
 <div class="banner" id="banner" role="status" hidden></div>
 <div class="wrap">
   <section class="board" aria-label="Versions">
+    <section class="range" aria-label="Time window">
+      <div class="range-bar">
+        <div class="presets" id="presets" role="group" aria-label="Show the last"></div>
+        <button class="btn" id="custom-toggle" type="button" aria-expanded="false" aria-controls="custom">Custom</button>
+        <span class="range-now">
+          <button class="btn step" id="back" type="button" aria-label="Earlier window" title="Earlier window">&lsaquo;</button>
+          <span class="range-name" id="range-name"></span>
+          <button class="btn step" id="fwd" type="button" aria-label="Later window" title="Later window">&rsaquo;</button>
+          <span class="live" id="live" hidden><span class="dot" aria-hidden="true"></span>Live</span>
+        </span>
+      </div>
+      <form class="custom" id="custom" hidden>
+        <label>From <input id="custom-from" type="datetime-local" required></label>
+        <label>To <input id="custom-to" type="datetime-local"></label>
+        <span class="hint">Leave To empty for a window that stays live.</span>
+        <button class="btn" type="submit">Show</button>
+        <button class="btn" id="custom-cancel" type="button">Cancel</button>
+        <span class="error" id="custom-error" role="alert"></span>
+      </form>
+      <div class="hist" id="hist" role="img"></div>
+      <div class="hist-axis" id="hist-axis"></div>
+      <div class="range-foot">
+        <p class="range-note" id="range-note" aria-live="polite"></p>
+        <ul class="legend" id="legend" aria-label="Colours"></ul>
+      </div>
+    </section>
     <div class="board-bar" id="board-bar">
       <nav class="filters" id="filters" aria-label="Show"></nav>
       <input class="search" id="search" type="search" placeholder="Filter by title, packageId, author, id or capability" aria-label="Filter versions" autocomplete="off" spellcheck="false">

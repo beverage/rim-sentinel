@@ -187,6 +187,115 @@ h2, h3 { text-wrap: balance; }
   align-items: start;
 }
 
+/* ---- the time window: range buttons, histogram, totals ---- */
+
+.range {
+  background: var(--win);
+  border: 1px solid var(--win-line);
+  padding: 10px 14px 8px;
+  margin-bottom: 4px;
+}
+
+.range-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.presets { display: inline-flex; border: 1px solid var(--win-line); }
+
+.presets button {
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--option);
+  background: var(--section);
+  border: 0;
+  border-radius: 0;
+  padding: 3px 11px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.presets button + button { border-left: 1px solid var(--section-line); }
+.presets button:hover { color: var(--option-hover); }
+.presets button[aria-pressed="true"] { color: var(--text); background: var(--selected); font-weight: 600; }
+
+.range-now { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.range-name { font-weight: 600; font-variant-numeric: tabular-nums; }
+.step { padding: 1px 9px; font-size: 15px; line-height: 1.2; }
+.btn:disabled { color: var(--faint); cursor: default; background: var(--section); }
+
+.live { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); font-size: 12.5px; }
+.live .dot { background: var(--ok); }
+.live[hidden] { display: none; }
+
+.custom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--section);
+  border: 1px solid var(--section-line);
+  font-size: 13px;
+}
+
+.custom[hidden] { display: none; }
+.custom label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+
+.custom input {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--win);
+  border: 1px solid var(--win-line);
+  border-radius: 0;
+  padding: 3px 6px;
+}
+
+.custom .hint { color: var(--faint); font-size: 12px; }
+.custom .error { color: var(--alert); font-size: 12.5px; }
+.custom .error:empty { display: none; }
+
+/* Bars stand on a baseline; each is one bin, stacked by level from quiet at the foot to alerts on top. */
+.hist {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 64px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--win-line);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.hist .bar { flex: 1; display: flex; align-items: flex-end; min-width: 0; }
+.hist .bar:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.hist .bar.pick { background: var(--selected); }
+.hist .col { width: 100%; display: flex; flex-direction: column-reverse; }
+
+.seg-quiet { background: color-mix(in srgb, var(--neutral) 45%, var(--win)); }
+.seg-first { background: color-mix(in srgb, var(--first) 45%, var(--win)); }
+.seg-new { background: var(--first); }
+.seg-gain { background: var(--gain); }
+.seg-alert { background: var(--alert); }
+
+.hist-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.range-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; margin-top: 6px; }
+.range-note { margin: 0; font-size: 13px; color: var(--muted); }
+.range-note .strong { color: var(--text); font-weight: 600; }
+.range-note .loading { color: var(--gain); }
+
+.legend { list-style: none; margin: 0; padding: 0; display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend li { display: inline-flex; align-items: center; gap: 5px; }
+.swatch { width: 10px; height: 10px; display: inline-block; }
+
 /* ---- tabs and search: game-style tabs standing on the feed window's top edge ---- */
 
 .board-bar {
@@ -404,6 +513,10 @@ h2, h3 { text-wrap: balance; }
 .empty { padding: 48px 16px; text-align: center; color: var(--muted); }
 .empty p { margin: 0; }
 
+.more { padding: 14px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.more:empty { padding: 0; }
+.more p { margin: 0; }
+
 /* ---- the rail: the game's alert readout above, its letter stack below ---- */
 
 .rail {
@@ -599,6 +712,9 @@ h2, h3 { text-wrap: balance; }
     padding: 10px 12px;
   }
   .totals .muted { display: none; }
+  .range { padding: 8px 10px 6px; }
+  .range-now { margin-left: 0; width: 100%; }
+  .hist { height: 48px; gap: 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
