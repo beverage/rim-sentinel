@@ -64,61 +64,61 @@ static class Rules
         (new(@"Mono\.CSharp\.Evaluator\b|Microsoft\.CodeAnalysis\.(?:CSharp\.|VisualBasic\.)?Scripting\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "C# script"),
     };
 
-    public static IEnumerable<(string tier, string cls)> Call(string type, string member, string first)
+    public static IEnumerable<FindingClass> Call(string type, string member, string first)
     {
         var t = StripGeneric(type);
         var last = t[(t.LastIndexOfAny(new[] { '.', '/' }) + 1)..];
 
-        if (NetTypes.Contains(t) || NetPrefixes.Any(t.StartsWith)) yield return ("review", "network");
+        if (NetTypes.Contains(t) || NetPrefixes.Any(t.StartsWith)) yield return Classes.Network;
         else if (t.StartsWith("Steamworks."))
         {
             if (last.StartsWith("SteamNetworking") || member is "GetAuthSessionTicket" or "GetAuthTicketForWebApi")
-                yield return ("review", "network");
-            else yield return ("note", "steam");
+                yield return Classes.Network;
+            else yield return Classes.Steam;
         }
-        else if (!t.StartsWith("RimWorld.") && !t.StartsWith("Verse.") && NetName.IsMatch(last)) yield return ("review", "network");
-        if (Sends(type, member)) yield return ("review", "network-upload");
+        else if (!t.StartsWith("RimWorld.") && !t.StartsWith("Verse.") && NetName.IsMatch(last)) yield return Classes.Network;
+        if (Sends(type, member)) yield return Classes.NetworkUpload;
 
         // Starting, killing or listing processes: an alert on its own, since a mod has little
         // reason to and every other check can be routed around through a process it starts.
         if (t == "System.Diagnostics.Process")
             yield return member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetProcessById" or "set_StartInfo"
-                ? ("alert", "process") : ("note", "process-info");
-        if (t == "System.Diagnostics.ProcessStartInfo") yield return ("alert", "process");
-        if (t == "Microsoft.VisualBasic.Interaction" && member == "Shell") yield return ("alert", "process");
+                ? Classes.Process : Classes.ProcessInfo;
+        if (t == "System.Diagnostics.ProcessStartInfo") yield return Classes.Process;
+        if (t == "Microsoft.VisualBasic.Interaction" && member == "Shell") yield return Classes.Process;
 
         if (t == "System.Runtime.InteropServices.Marshal")
-            yield return member == "GetDelegateForFunctionPointer" ? ("review", "native") : ("note", "interop");
-        if (t == "System.Runtime.InteropServices.NativeLibrary") yield return ("review", "native");
+            yield return member == "GetDelegateForFunctionPointer" ? Classes.Native : Classes.Interop;
+        if (t == "System.Runtime.InteropServices.NativeLibrary") yield return Classes.Native;
 
         if ((t == "System.Reflection.Assembly" || t == "System.AppDomain") && member == "Load" && first == "System.Byte[]")
-            yield return ("review", "load-bytes");
+            yield return Classes.LoadBytes;
         if (t == "System.Reflection.Assembly" && member is "LoadFrom" or "LoadFile" or "UnsafeLoadFrom")
-            yield return ("review", "load-file");
+            yield return Classes.LoadFile;
         if (t == "System.Runtime.Loader.AssemblyLoadContext")
         {
-            if (member == "LoadFromStream") yield return ("review", "load-bytes");
-            else if (member.StartsWith("LoadFrom") || member.StartsWith("LoadUnmanagedDll")) yield return ("review", "load-file");
+            if (member == "LoadFromStream") yield return Classes.LoadBytes;
+            else if (member.StartsWith("LoadFrom") || member.StartsWith("LoadUnmanagedDll")) yield return Classes.LoadFile;
         }
-        if (t.StartsWith("System.Reflection.Emit.")) yield return ("note", "emit");
+        if (t.StartsWith("System.Reflection.Emit.")) yield return Classes.Emit;
         if ((t == "System.Linq.Expressions.LambdaExpression" || t == "System.Linq.Expressions.Expression`1") && member == "Compile")
-            yield return ("note", "emit");
+            yield return Classes.Emit;
         if (t is "System.CodeDom.Compiler.CodeDomProvider" or "System.CodeDom.Compiler.CompilerParameters" or "Microsoft.CSharp.CSharpCodeProvider"
             || t.StartsWith("Microsoft.CodeAnalysis."))
-            yield return ("review", "compile");
+            yield return Classes.Compile;
 
-        if (t == "System.Security.Cryptography.ProtectedData") yield return ("alert", "secrets");
-        if (t.StartsWith("Microsoft.Win32.Registry")) yield return ("review", "registry");
-        if (t == "UnityEngine.GUIUtility" && member == "get_systemCopyBuffer") yield return ("review", "clipboard-read");
-        if (t == "System.Windows.Forms.Clipboard" && member.StartsWith("Get")) yield return ("review", "clipboard-read");
-        if (t.StartsWith("System.Security.Cryptography.") && member == "CreateDecryptor") yield return ("review", "decrypt");
+        if (t == "System.Security.Cryptography.ProtectedData") yield return Classes.Secrets;
+        if (t.StartsWith("Microsoft.Win32.Registry")) yield return Classes.Registry;
+        if (t == "UnityEngine.GUIUtility" && member == "get_systemCopyBuffer") yield return Classes.ClipboardRead;
+        if (t == "System.Windows.Forms.Clipboard" && member.StartsWith("Get")) yield return Classes.ClipboardRead;
+        if (t.StartsWith("System.Security.Cryptography.") && member == "CreateDecryptor") yield return Classes.Decrypt;
 
-        if (t == "System.Environment" && member is "get_UserName" or "get_MachineName" or "get_UserDomainName") yield return ("note", "identity");
-        if (t == "UnityEngine.SystemInfo" && member is "get_deviceUniqueIdentifier" or "get_deviceName") yield return ("note", "identity");
+        if (t == "System.Environment" && member is "get_UserName" or "get_MachineName" or "get_UserDomainName") yield return Classes.Identity;
+        if (t == "UnityEngine.SystemInfo" && member is "get_deviceUniqueIdentifier" or "get_deviceName") yield return Classes.Identity;
         if (t == "System.Environment" && member is "GetFolderPath" or "GetEnvironmentVariable" or "GetEnvironmentVariables" or "ExpandEnvironmentVariables")
-            yield return ("note", "env-paths");
-        if ((t == "System.IO.File" || t == "System.IO.Directory") && member == "Delete") yield return ("note", "file-delete");
-        if (t == "UnityEngine.Application" && member == "OpenURL") yield return ("note", "open-url");
+            yield return Classes.EnvPaths;
+        if ((t == "System.IO.File" || t == "System.IO.Directory") && member == "Delete") yield return Classes.FileDelete;
+        if (t == "UnityEngine.Application" && member == "OpenURL") yield return Classes.OpenUrl;
     }
 
     // Calls that send data out: a request body, an upload, a socket send, a mail. Network keys
@@ -201,27 +201,27 @@ static class Rules
     public static IEnumerable<string> MiningIn(string text) =>
         Mining.Matches(text).Select(m => m.Value.ToLowerInvariant()).Distinct().Take(20);
 
-    public static IEnumerable<(string tier, string cls, string what)> String(string s)
+    public static IEnumerable<(FindingClass c, string what)> String(string s)
     {
-        if (Exfil.IsMatch(s)) yield return ("alert", "exfil-endpoint", Exfil.Match(s).Value);
-        if (SecretPath.IsMatch(s)) yield return ("alert", "secret-path", SecretPath.Match(s).Value);
-        if (Mining.Match(s) is { Success: true } mm) yield return ("alert", "mining", mm.Value.ToLowerInvariant());
-        if (ShellMatch(s) is { Success: true } sm) yield return ("review", "shell-string", sm.Value);
+        if (Exfil.IsMatch(s)) yield return (Classes.ExfilEndpoint, Exfil.Match(s).Value);
+        if (SecretPath.IsMatch(s)) yield return (Classes.SecretPath, SecretPath.Match(s).Value);
+        if (Mining.Match(s) is { Success: true } mm) yield return (Classes.Mining, mm.Value.ToLowerInvariant());
+        if (ShellMatch(s) is { Success: true } sm) yield return (Classes.ShellString, sm.Value);
         foreach (var (pattern, engine) in HostNames)
-            if (pattern.Match(s) is { Success: true } hm) yield return ("alert", "script-host", $"{engine}: {hm.Value}");
-        if (OddHost.IsMatch(s)) yield return ("review", "suspicious-host", OddHost.Match(s).Value);
-        if (ApiByName.IsMatch(s)) yield return ("review", "api-by-name", s);
+            if (pattern.Match(s) is { Success: true } hm) yield return (Classes.ScriptHost, $"{engine}: {hm.Value}");
+        if (OddHost.IsMatch(s)) yield return (Classes.SuspiciousHost, OddHost.Match(s).Value);
+        if (ApiByName.IsMatch(s)) yield return (Classes.ApiByName, s);
         foreach (Match m in Ip.Matches(s))
         {
             var o = Enumerable.Range(1, 4).Select(i => int.Parse(m.Groups[i].Value)).ToArray();
             if (o.Any(x => x > 255) || o.All(x => x < 10) || (o[0] < 10 && o[3] == 0)) continue;  // versions, not addresses
             if (o[0] is 0 or 127 or 10 or 255 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && o[1] is >= 16 and <= 31)) continue;
-            yield return ("review", "raw-ip", m.Value);
+            yield return (Classes.RawIp, m.Value);
         }
         foreach (var host in Url.Matches(s).Select(m => m.Groups[1].Value.ToLowerInvariant()).Distinct())
-            yield return ("note", "url", host);
+            yield return (Classes.Url, host);
         if (s.Length >= 300 && Base64.IsMatch(s) && s.Any(char.IsDigit) && s.Any(char.IsLower) && s.Any(char.IsUpper))
-            yield return ("review", "long-base64", $"{s.Length} chars");
+            yield return (Classes.LongBase64, $"{s.Length} chars");
     }
 
     public static bool WeirdName(string n) =>

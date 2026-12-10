@@ -60,7 +60,7 @@ sealed class Scanner
         var m = Interpreter.Match(Path.GetFileName(path));
         if (!m.Success) return null;
         int g = Enumerable.Range(1, Languages.Length).First(i => m.Groups[i].Success);
-        return new Finding("alert", "bundled-interpreter", $"{Languages[g - 1]} interpreter", null, kind);
+        return new Finding(Classes.BundledInterpreter, $"{Languages[g - 1]} interpreter", null, kind);
     }
 
     public IEnumerable<Finding> ScanFile(string path)
@@ -91,15 +91,15 @@ sealed class Scanner
             catch (BadImageFormatException) { }
             if (BundledInterpreter(path, managed ? "managed (.NET)" : "native Windows") is { } interp) yield return interp;
             if (BackupExt.IsMatch(path))
-                yield return new Finding("note", "backup-binary", $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
+                yield return new Finding(Classes.BackupBinary, $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
             else if (DataExt.Contains(ext))
-                yield return new Finding("alert", "disguised-binary", $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
+                yield return new Finding(Classes.DisguisedBinary, $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
             else if (!CodeExt.Contains(ext))
-                yield return new Finding("review", "native-binary", $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
+                yield return new Finding(Classes.NativeBinary, $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
             if (managed)
                 foreach (var f in ScanAssembly(bytes)) yield return f;
             else if (CodeExt.Contains(ext))
-                yield return new Finding("review", "native-binary", "native Windows binary", null, null);
+                yield return new Finding(Classes.NativeBinary, "native Windows binary", null, null);
             yield break;
         }
         if (elf || macho)
@@ -107,14 +107,14 @@ sealed class Scanner
             var kind = elf ? "ELF (Linux)" : "Mach-O (macOS)";
             if (BundledInterpreter(path, kind) is { } interp) yield return interp;
             yield return DataExt.Contains(ext)
-                ? new Finding("alert", "disguised-binary", $"{kind} binary named {ext}", null, null)
-                : new Finding("review", "native-binary", NativeExt.Contains(ext) ? $"{kind} binary" : $"{kind} binary named {ext}", null, null);
+                ? new Finding(Classes.DisguisedBinary, $"{kind} binary named {ext}", null, null)
+                : new Finding(Classes.NativeBinary, NativeExt.Contains(ext) ? $"{kind} binary" : $"{kind} binary named {ext}", null, null);
             yield break;
         }
         if (ScriptExt.Contains(ext) || shebang)
-            yield return new Finding("review", "script-file", shebang && !ScriptExt.Contains(ext) ? $"script (#!) named {ext}" : $"{ext} file", null, null);
+            yield return new Finding(Classes.ScriptFile, shebang && !ScriptExt.Contains(ext) ? $"script (#!) named {ext}" : $"{ext} file", null, null);
         else if (ArchiveExt.Contains(ext))
-            yield return new Finding("note", "archive", $"{ext} archive", null, null);
+            yield return new Finding(Classes.Archive, $"{ext} archive", null, null);
         // A script's text, and the bytes of Python code (a .pyc, or a module rim-sentinel laid out
         // from a PyInstaller app), where string constants sit as plain text.
         if (ScriptExt.Contains(ext) || shebang || ext == ".pyc")
@@ -134,7 +134,7 @@ sealed class Scanner
         }
         catch (Exception) { yield break; }
         foreach (var hit in Rules.MiningIn(Text(bytes)))
-            yield return new Finding("alert", "mining", hit, null, code ? "in Python code" : "in a script");
+            yield return new Finding(Classes.Mining, hit, null, code ? "in Python code" : "in a script");
     }
 
     // UTF-16 by its byte order mark, or by zero bytes in every other place (PowerShell's editor
@@ -157,7 +157,7 @@ sealed class Scanner
         if (known.TryGetValue(sha, out var lib))
         {
             KnownCopies++;
-            return new[] { new Finding("note", "known-library", lib, null, null) { Assembly = lib } };
+            return new[] { new Finding(Classes.KnownLibrary, lib, null, null) { Assembly = lib } };
         }
         if (!cache.TryGetValue(sha, out var list))
         {
@@ -165,7 +165,7 @@ sealed class Scanner
             try { list = AssemblyScan.Run(bytes, sha, this); }
             catch (Exception e) when (e is BadImageFormatException or InvalidOperationException)
             {
-                list = new List<Finding> { new("review", "obfuscation", "metadata does not decode", null, e.Message) { Assembly = sha[..12] } };
+                list = new List<Finding> { new(Classes.Obfuscation, "metadata does not decode", null, e.Message) { Assembly = sha[..12] } };
             }
             cache[sha] = list;
         }

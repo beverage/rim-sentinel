@@ -50,17 +50,17 @@ sealed class AssemblyScan
     }
 
     // A finding, unless one with the same class, text and place is already in; the first one stays.
-    void Add(string tier, string cls, string what, string where, string context)
+    void Add(FindingClass c, string what, string where, string context)
     {
-        if (seen.Add($"{cls}|{what}|{where}"))
-            found.Add(new Finding(tier, cls, what, where, context) { Assembly = label });
+        if (seen.Add($"{c.Name}|{what}|{where}"))
+            found.Add(new Finding(c, what, where, context) { Assembly = label });
     }
 
     // 1. Every method body: what it calls and which string literals it loads.
     void MethodBodies()
     {
         foreach (var mh in md.MethodDefinitions) Method(mh);
-        if (undecodable > 0) Add("review", "obfuscation", $"IL that does not decode in {undecodable} methods", null, null);
+        if (undecodable > 0) Add(Classes.Obfuscation, $"IL that does not decode in {undecodable} methods", null, null);
     }
 
     void Method(MethodDefinitionHandle mh)
@@ -73,8 +73,8 @@ sealed class AssemblyScan
         {
             var module = md.GetString(md.GetModuleReference(imp.Module).Name);
             var entry = imp.Name.IsNil ? md.GetString(m.Name) : md.GetString(imp.Name);
-            Add("review", "native", $"P/Invoke {module}!{entry}", where, null);
-            if (Rules.NativeProcess.IsMatch(entry)) Add("alert", "process", $"P/Invoke {module}!{entry}", where, null);
+            Add(Classes.Native, $"P/Invoke {module}!{entry}", where, null);
+            if (Rules.NativeProcess.IsMatch(entry)) Add(Classes.Process, $"P/Invoke {module}!{entry}", where, null);
         }
         if (m.RelativeVirtualAddress == 0) return;
 
@@ -161,20 +161,20 @@ sealed class AssemblyScan
                 && ParamCount(refHandle) == 1 && arg != null && !targets.Contains(at)
                 && Rules.WebAddress.IsMatch(arg))
             {
-                Add("note", "open-url", what + " (web address)", where, Clip(arg, 100));
+                Add(Classes.OpenUrl, what + " (web address)", where, Clip(arg, 100));
                 continue;
             }
-            foreach (var (tier, cls) in Rules.Call(type, member, first))
+            foreach (var c in Rules.Call(type, member, first))
             {
-                if (cls == "process" && shell) Add("alert", cls, what + " (shell command in the same method)", where, context);
-                else Add(tier, cls, what, where, context);
+                if (c == Classes.Process && shell) Add(c, what + " (shell command in the same method)", where, context);
+                else Add(c, what, where, context);
             }
-            if (Rules.ScriptHost(type) is { } engine) Add("alert", "script-host", $"{engine}: {what}", where, context);
+            if (Rules.ScriptHost(type) is { } engine) Add(Classes.ScriptHost, $"{engine}: {what}", where, context);
             if (send == null && Rules.Sends(type, member)) send = what;
             if (Rules.ReadsLocalFiles(type, member, first)) reads = true;
         }
         // Like the shell check: a file read and a send in one method reads as one upload.
-        if (send != null && reads) Add("review", "file-upload", send + " (reads local files in the same method)", where, context);
+        if (send != null && reads) Add(Classes.FileUpload, send + " (reads local files in the same method)", where, context);
     }
 
     // 2. References the IL walk did not reach (attributes, ldtoken, a body that failed).
@@ -186,9 +186,9 @@ sealed class AssemblyScan
             var target = Resolve(h, out _);
             if (target == null) continue;
             var what = $"{Rules.StripGeneric(target.Value.type)}::{target.Value.member}";
-            foreach (var (tier, cls) in Rules.Call(target.Value.type, target.Value.member, target.Value.first))
-                Add(tier, cls, what, "(referenced, no call found)", null);
-            if (Rules.ScriptHost(target.Value.type) is { } engine) Add("alert", "script-host", $"{engine}: {what}", "(referenced, no call found)", null);
+            foreach (var c in Rules.Call(target.Value.type, target.Value.member, target.Value.first))
+                Add(c, what, "(referenced, no call found)", null);
+            if (Rules.ScriptHost(target.Value.type) is { } engine) Add(Classes.ScriptHost, $"{engine}: {what}", "(referenced, no call found)", null);
         }
     }
 
@@ -202,8 +202,8 @@ sealed class AssemblyScan
         {
             var s = md.GetUserString(us);
             firstUse.TryGetValue(s, out var where);
-            foreach (var (tier, cls, what) in Rules.String(s))
-                Add(tier, cls, what, where ?? "(string heap)", Clip(s, 100));
+            foreach (var (c, what) in Rules.String(s))
+                Add(c, what, where ?? "(string heap)", Clip(s, 100));
             us = md.GetNextHandle(us);
         }
     }
@@ -225,15 +225,15 @@ sealed class AssemblyScan
                 int len = r.ReadInt32();
                 data = r.ReadBytes(Math.Min(len, r.RemainingBytes));
             }
-            catch (Exception) { Add("review", "obfuscation", $"resource {name} does not read", null, null); continue; }
+            catch (Exception) { Add(Classes.Obfuscation, $"resource {name} does not read", null, null); continue; }
             if (data.Length >= 2 && data[0] == 'M' && data[1] == 'Z')
-                Add("review", "embedded-assembly", $"resource {name} is a Windows executable", null, $"{data.Length:N0} bytes");
+                Add(Classes.EmbeddedAssembly, $"resource {name} is a Windows executable", null, $"{data.Length:N0} bytes");
             else if (name.Contains("costura", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".compressed", StringComparison.OrdinalIgnoreCase))
-                Add("review", "embedded-assembly", $"resource {name} (Costura, deflated)", null, $"{data.Length:N0} bytes");
+                Add(Classes.EmbeddedAssembly, $"resource {name} (Costura, deflated)", null, $"{data.Length:N0} bytes");
             else if (data.Length >= 16384 && !Rules.KnownCompressed(data))
             {
                 var e = Entropy(data);
-                if (e >= 7.5) Add("review", "high-entropy-resource", $"resource {name}", null, $"{data.Length:N0} bytes, {e:F2} bits/byte");
+                if (e >= 7.5) Add(Classes.HighEntropyResource, $"resource {name}", null, $"{data.Length:N0} bytes, {e:F2} bits/byte");
             }
         }
     }
@@ -251,7 +251,7 @@ sealed class AssemblyScan
         void HostType(string how, string type)
         {
             if (Rules.ScriptHost(type) is { } engine && hostTypes.Add((how, engine)))
-                Add("alert", "script-host", $"{engine}: {how} {type}", null, null);
+                Add(Classes.ScriptHost, $"{engine}: {how} {type}", null, null);
         }
         // The namespaces the assembly defines types in, for matching a mod against other items
         // (a repost keeps its original's code). Nested types carry no namespace of their own.
@@ -263,7 +263,7 @@ sealed class AssemblyScan
             if (td.GetDeclaringType().IsNil && md.GetString(td.Namespace) is { Length: > 0 } ns) namespaces.Add(ns);
             Name(n);
             var marker = Rules.ObfuscatorMarker(n);
-            if (marker != null) Add("review", "obfuscation", $"type {Names.TypeDef(md, th)} ({marker})", null, null);
+            if (marker != null) Add(Classes.Obfuscation, $"type {Names.TypeDef(md, th)} ({marker})", null, null);
             HostType("defines", Names.TypeDef(md, th));
         }
         foreach (var mh in md.MethodDefinitions) Name(md.GetString(md.GetMethodDefinition(mh).Name));
@@ -271,12 +271,12 @@ sealed class AssemblyScan
         foreach (var th in md.TypeReferences)
         {
             var marker = Rules.ObfuscatorMarker(md.GetString(md.GetTypeReference(th).Name));
-            if (marker != null) Add("review", "obfuscation", $"references {Names.TypeRef(md, th)} ({marker})", null, null);
+            if (marker != null) Add(Classes.Obfuscation, $"references {Names.TypeRef(md, th)} ({marker})", null, null);
             HostType("references", Names.TypeRef(md, th));
         }
         if (weird >= 5 && weird * 20 >= names)
-            Add("review", "obfuscation", $"{weird} of {names} names unprintable", null, null);
-        foreach (var ns in namespaces) Add("note", "namespace", ns, null, null);
+            Add(Classes.Obfuscation, $"{weird} of {names} names unprintable", null, null);
+        foreach (var ns in namespaces) Add(Classes.Namespace, ns, null, null);
     }
 
     (string type, string member, string first)? Resolve(EntityHandle h, out EntityHandle refHandle)

@@ -1,5 +1,7 @@
 record Finding(string Tier, string Class, string What, string Where, string Context)
 {
+    public Finding(FindingClass c, string what, string where, string context) : this(c.Tier, c.Name, what, where, context) { }
+
     public string Mod { get; init; }
     public string File { get; init; }
     public string Assembly { get; init; }
