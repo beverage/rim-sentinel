@@ -894,3 +894,48 @@ def test_a_creators_item_in_local_state_costs_no_login_and_matched_alerts_stay_a
     assert ev["alert"]["creator_files"] == {"process|System.Diagnostics.Process": ["Tool (1)"]}
     alert = min((cfg.data / "alerts").glob("*-2.md")).read_text()
     assert "byte for byte in the creator's older item Tool (1)" in alert
+
+
+def test_a_base_library_is_read_from_the_download_and_compared_on_a_later_retry(env, monkeypatch):
+    import importlib.util
+    import marshal
+    import sys
+
+    from test_bundle import PYORG_DLL, SOURCE_URL, STDLIB, FakeSourceOrg
+    cfg, store, fetcher, scanner = env
+    cfg.archive_bytes = 10**6
+    up, down = FakeSourceOrg(), [True]
+
+    def get(url):
+        if down[0]:
+            raise bundle.Unreachable(f"{url}: URLError")
+        return up(url)
+
+    monkeypatch.setattr(bundle, "get_bytes", get)
+    monkeypatch.setattr(bundle.UvCompiler, "__call__", lambda self, version, timeout: (sys.executable, "3.11.0"))
+    lib = io.BytesIO()
+    with zipfile.ZipFile(lib, "w") as z:
+        for rel, src in STDLIB.items():
+            if not rel.startswith("test/"):
+                code = compile(src, rel, "exec", dont_inherit=True)
+                z.writestr(rel[:-3] + ".pyc", importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("_engine/python311.dll", PYORG_DLL)
+        z.writestr("_engine/_ssl.pyd", b"ssl")
+        z.writestr("_engine/VCRUNTIME140.dll", b"crt")
+        z.writestr("_engine/base_library.zip", lib.getvalue())
+    host = buf.getvalue()
+    fetcher.versions = {"h1": [("1.6/Assemblies/Foo.dll", 4096, "a" * 40), ("Hosting/Host.zip", len(host), "z" * 40)]}
+    fetcher.content = {"Hosting/Host.zip": host}
+    scanner.by_version = {"h1": [dict(PY, File="Hosting/Host.zip/_engine/python311.dll")]}
+
+    store.enqueue(item("h1", 100), "new", 100)
+    assert "a later run tries again" in run_one(cfg, store, fetcher, scanner, 101)
+    saved = json.loads((cfg.data / "bundles" / "pending" / "42.json").read_text())
+    (mods,) = [v["modules"] for v in saved["libraries"].values()]
+    assert sorted(mods) == ["encodings/__init__.pyc", "encodings/ascii.pyc", "os.pyc"]
+    down[0] = False
+    (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
+    assert "4 identical, 0 differ, 0 from no upstream archive" in line and "alert" not in line
+    assert SOURCE_URL in up.calls

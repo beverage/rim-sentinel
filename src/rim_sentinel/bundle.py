@@ -11,6 +11,13 @@ package of that version, names matched without regard to case as Windows matches
 are read in memory, checked against the digest their index publishes (python.org gives older
 releases an MD5 and a size only), and never extracted or run.
 
+A PyInstaller app's base_library.zip, the standard library modules Python needs to start,
+compiled on the build machine, is in no upstream archive. Its modules are read while the download
+is at hand (read_libraries, pycode.py) and compared with CPython's source of the interpreter's
+version from python.org, compiled at each optimisation level by that release, or by the closest
+release of its minor version that uv offers when it has no build of that one (pycode.py says what
+a module whose instructions alone differ is then taken for).
+
 What is left over is the point of the check: files no upstream archive put there.
 """
 
@@ -22,7 +29,10 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -31,6 +41,9 @@ import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
+
+from . import pycode
 
 # Steam's manifest gives an empty file an all-zero SHA-1.
 EMPTY_SHA1 = hashlib.sha1(b"").hexdigest()
@@ -72,6 +85,12 @@ PBS_ARCH = {"win_amd64": "x86_64", "win32": "i686", "win_arm64": "aarch64"}
 # Top-level folders and modules of an sdist that a build from source does not install.
 NOT_INSTALLED = {"tests", "test", "testing", "docs", "doc", "examples", "example", "benchmarks", "bench",
                  "scripts", "tools", "setup", "conftest", "noxfile", "tasks"}
+
+
+LIBRARY = "base_library.zip"   # PyInstaller's archive of the standard library it starts with
+MAX_LIBRARY_MODULES = 5000
+MAX_PYC = 16 << 20
+COMPILE_S = 900                 # most one compile of a standard library may take
 
 
 class BundleError(Exception):
@@ -314,10 +333,20 @@ class Upstream:
     """Fetches and hashes upstream archives, keeping each archive's file hashes by its SHA-256.
     Past `deadline` (time.monotonic()) nothing more is fetched; cached hashes are still read."""
 
-    def __init__(self, get=get_bytes, cache=None, deadline=None):
+    def __init__(self, get=get_bytes, cache=None, deadline=None, compiler=None):
         self.get, self.cache, self.deadline = get, cache, deadline
+        self.compiler = compiler or UvCompiler(cache.parent if cache else None)
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
+
+    def left(self, most):
+        """Seconds left for a step that may take `most`; Unreachable once the deadline passed."""
+        if self.deadline is None:
+            return most
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise Unreachable("the check's time ran out first")
+        return min(most, left)
 
     def fetch(self, url):
         if self.deadline is not None and time.monotonic() > self.deadline:
@@ -353,7 +382,7 @@ class Upstream:
         try:
             out = reader(data)
         except BundleError as e:
-            raise BundleError(f"{name}: {e}") from None
+            raise type(e)(f"{name}: {e}") from None
         except Exception as e:  # noqa: BLE001 - an archive that cannot be read is left unchecked, alone
             raise BundleError(f"{name}: not readable ({type(e).__name__}: {e})") from None
         if hit:
@@ -371,8 +400,8 @@ class Upstream:
         except ValueError:
             raise BundleError(f"{url}: not JSON") from None
 
-    def pyorg_assets(self, version):
-        """{embeddable package file name: (url, sha256, md5, size)} for a python.org release."""
+    def pyorg_files(self, version):
+        """python.org's listing of a release's files."""
         if not re.fullmatch(r"3\.\d+\.\d+((a|b|rc)\d+)?", version):
             raise BundleError(f"{version!r}: not a python.org version")
         api = f"{PYORG}/api/v2/downloads"
@@ -384,13 +413,34 @@ class Upstream:
             listed = json.loads(self.fetch(f"{api}/release_file/?release={ids[0]}"))
         except (ValueError, AttributeError, TypeError):
             raise BundleError(f"python.org's release listing for {version} is not what it should be") from None
+        return [f for f in listed if isinstance(f, dict)] if isinstance(listed, list) else []
+
+    def pyorg_assets(self, version):
+        """{embeddable package file name: (url, sha256, md5, size)} for a python.org release."""
         out = {}
-        for f in listed if isinstance(listed, list) else []:
+        for f in self.pyorg_files(version):
             url = f.get("url") or ""
             if url.startswith(f"{PYORG}/ftp/python/") and re.search(r"-embed-(amd64|win32|arm64)\.zip$", url):
                 out[url.rsplit("/", 1)[-1]] = (url, f.get("sha256_sum") or "", f.get("md5_sum") or "",
                                                f.get("filesize") or 0)
         return out
+
+    def pyorg_source(self, version):
+        """(url, sha256, md5, size) of a python.org release's source tarball."""
+        want = f"{PYORG}/ftp/python/{re.match(r'[0-9.]+', version).group()}/Python-{version}.tgz"
+        for f in self.pyorg_files(version):
+            if f.get("url") == want:
+                return want, f.get("sha256_sum") or "", f.get("md5_sum") or "", f.get("filesize") or 0
+        raise NotFound(f"python.org lists no Python-{version}.tgz")
+
+    def stdlib_bytecode(self, version):
+        """{"version": the compiler's, "levels": {"0": {"a/b.pyc": [full, shape]}, ...}} for CPython's
+        standard library at `version`, from python.org's source of that release (pycode.py)."""
+        url, sha256, md5, size = self.pyorg_source(version)
+        python, used = self.compiler(version, self.left(COMPILE_S))
+        work = self.cache.parent / "work" if self.cache else None
+        return self.files(url, sha256, lambda d: compile_stdlib(d, python, version, self.left(COMPILE_S), work),
+                          f"bytecode-{used}", size=size, md5=md5)
 
     def sdk_package(self, version):
         """(url, sha512 hex, size) of Microsoft's Windows SDK C++ package at an SDK version, from
@@ -414,6 +464,117 @@ class Upstream:
     def pbs_assets(self, build):
         sums = self.fetch(f"{PBS}/{build}/SHA256SUMS").decode("utf-8", "replace")
         return dict(reversed(line.split()) for line in sums.splitlines() if len(line.split()) == 2)
+
+
+def uv_binary():
+    """uv, from PATH or where its installer puts it (a systemd unit's PATH leaves ~/.local/bin out)."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    for p in (Path.home() / ".local" / "bin" / "uv", Path.home() / ".cargo" / "bin" / "uv"):
+        if p.is_file():
+            return str(p)
+    return None
+
+
+class UvCompiler:
+    """A CPython to compile a standard library with, from uv's managed Pythons: the exact release
+    when uv offers a build of it, else the closest release of the same minor version. Under
+    `home`, uv keeps its Pythons and its cache there instead of in the user's home."""
+
+    def __init__(self, home=None):
+        self.home = home
+
+    def run(self, args, timeout):
+        uv = uv_binary()
+        if uv is None:
+            raise BundleError("no uv to fetch a Python to compile the standard library with")
+        env = dict(os.environ, UV_NO_PROGRESS="1", NO_COLOR="1")
+        if self.home:
+            self.home.mkdir(parents=True, exist_ok=True)
+            env.update(UV_PYTHON_INSTALL_DIR=str(self.home / "python"), UV_CACHE_DIR=str(self.home / "uv-cache"))
+        try:
+            p = subprocess.run([uv, *args], capture_output=True, text=True, timeout=timeout, env=env,
+                               cwd=self.home or None, stdin=subprocess.DEVNULL, check=False)
+        except subprocess.TimeoutExpired:
+            raise Unreachable(f"uv {args[1]} passed {int(timeout)} s") from None
+        if p.returncode:
+            raise BundleError(f"uv {' '.join(args[:2])}: {(p.stderr or p.stdout).strip()[-300:]}")
+        return p.stdout
+
+    def __call__(self, version, timeout):
+        m = re.fullmatch(r"(3)\.(\d+)\.(\d+)", version)
+        if not m:
+            raise BundleError(f"{version!r}: only a final release's standard library is compiled")
+        minor, patch = f"3.{m.group(2)}", int(m.group(3))
+        listed = json.loads(self.run(["python", "list", "--all-versions", "--output-format", "json",
+                                      "--python-preference", "only-managed", minor], timeout) or "[]")
+        found = {r["version"] for r in listed if r.get("implementation") == "cpython"
+                 and r.get("variant", "default") == "default" and re.fullmatch(rf"{re.escape(minor)}\.\d+", r.get("version", ""))}
+        if not found:
+            raise BundleError(f"uv offers no CPython {minor}")
+        used = min(found, key=lambda v: (abs(int(v.rsplit(".", 1)[1]) - patch), int(v.rsplit(".", 1)[1])))
+        self.run(["python", "install", used], timeout)
+        path = self.run(["python", "find", "--no-project", "--python-preference", "only-managed", used], timeout).strip()
+        if not path:
+            raise BundleError(f"uv installed CPython {used} but does not find it")
+        return path, used
+
+
+def compile_stdlib(data, python, version, timeout, work=None):
+    """pycode.compile_lib's output for the Lib folder of a CPython source tarball, compiled by
+    `python`. The archive's .py files are written to a scratch folder for that and nothing else."""
+    top = f"Python-{version}/Lib/"
+    if work:
+        work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        lib = Path(tmp) / "Lib"
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+            for m in tf:
+                if not (m.isfile() and m.name.startswith(top) and m.name.endswith(".py")):
+                    continue
+                parts = m.name[len(top):].split("/")
+                if any(p in ("", ".", "..") for p in parts) or any(p in pycode.SKIP_DIRS for p in parts[:-1]):
+                    continue
+                dst = lib.joinpath(*parts)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(tf.extractfile(m).read())
+        if not lib.is_dir():
+            raise BundleError(f"no {top} in the source archive")
+        try:
+            p = subprocess.run([python, "-I", pycode.__file__, "compile", str(lib)], capture_output=True,
+                               timeout=timeout, stdin=subprocess.DEVNULL, check=False)
+        except subprocess.TimeoutExpired:
+            raise Unreachable(f"compiling the standard library passed {int(timeout)} s") from None
+    if p.returncode:
+        raise BundleError(f"compiling the standard library failed: {p.stderr.decode('utf-8', 'replace')[-300:]}")
+    out = json.loads(p.stdout)
+    if not out.get("levels", {}).get("0"):
+        raise BundleError("no standard library module compiled")
+    return out
+
+
+def read_libraries(root, paths):
+    """{path: {"modules": {"a/b.pyc": pycode.read() or {"error": why}}}} for each base_library.zip
+    among `paths` that archives.py opened under `root` (it writes an opened zip as a folder of its
+    entries). Read while the download is at hand; the bundle check runs after it is gone."""
+    out = {}
+    for p in paths:
+        folder = root / p
+        if p.rsplit("/", 1)[-1].lower() != LIBRARY or not folder.is_dir():
+            continue
+        mods = {}
+        for f in sorted(folder.rglob("*.pyc"))[:MAX_LIBRARY_MODULES]:
+            rel = f.relative_to(folder).as_posix()
+            try:
+                if f.stat().st_size > MAX_PYC:
+                    mods[rel] = {"error": "too large to read"}
+                else:
+                    mods[rel] = pycode.read(f.read_bytes())
+            except (OSError, pycode.PycError) as e:
+                mods[rel] = {"error": str(e)[:200]}
+        out[p] = {"modules": mods}
+    return out
 
 
 def fixed_version(data):
@@ -718,6 +879,70 @@ def check_ucrt(rt, index, up, versions, matched, differ):
             "files": len(here), **counts}
 
 
+def runtime_version(rt):
+    """The exact version of a runtime whose interpreter was compared, from python.org's
+    embeddable package or python-build-standalone's asset name."""
+    it = rt.report.get("interpreter", {})
+    if it.get("status") != "checked":
+        return None
+    if it.get("version"):
+        return it["version"]
+    m = re.match(r"cpython-(\d+\.\d+\.\d+)\+", it.get("asset") or "")
+    return m.group(1) if m else None
+
+
+def check_library(rt, index, up, libraries, matched, differ):
+    """Compare each base_library.zip beside a runtime's interpreter, module by module, with
+    CPython's standard library of the interpreter's version (read_libraries, pycode.py). The zip
+    is identical when every module is; a module that differs, is in no standard library or was
+    built for another Python is named on its own, under the zip's path."""
+    if rt.root is None:
+        return None
+    prefix = f"{rt.root}/" if rt.root else ""
+    here = sorted(p for p in index if p.startswith(prefix) and p[len(prefix):].lower() == LIBRARY)
+    if not here:
+        return None
+    version = runtime_version(rt)
+    if version is None:
+        return {"status": "not checked: the interpreter's exact version is not known", "files": len(here)}
+    unread = [p for p in here if p not in (libraries or {})]
+    if len(unread) == len(here):
+        return {"status": "not checked: its modules were not read while the download was at hand", "files": len(here)}
+    ref = up.stdlib_bytecode(version)
+    used, minor = ref["version"], int(version.split(".")[1])
+    report = {"status": "checked", "source": f"CPython {version} source from python.org", "compiler": used,
+              "files": len(here), "libraries": [{"path": p, "status": "modules not read"} for p in unread]}
+    for path in (p for p in here if p not in unread):
+        mods = libraries[path]["modules"]
+        # PyInstaller compiles at its build's optimisation level: the level most modules match.
+        level = max(sorted(ref["levels"]), key=lambda lv: sum(
+            ref["levels"][lv].get(rel, [None])[0] == m.get("full") for rel, m in mods.items()))
+        table = ref["levels"][level]
+        same = compiler = 0
+        diff, bad = [], []
+        for rel, m in sorted(mods.items()):
+            want = table.get(rel)
+            if "error" in m:
+                bad.append(rel)
+            elif m["minor"] != minor or want is None:
+                diff.append(rel)
+            elif m["full"] == want[0]:
+                same += 1
+            elif m["shape"] == want[1] and used != version:
+                compiler += 1
+            else:
+                diff.append(rel)
+        label = f"CPython {version} standard library, compiled by {used} at optimisation level {level}"
+        if diff:
+            for key in (path, *(f"{path}/{rel}" for rel in diff)):
+                differ.setdefault(key, label)
+        elif mods and not bad:
+            matched.setdefault(path, label)
+        report["libraries"].append({"path": path, "optimize": int(level), "modules": len(mods), "identical": same,
+                                    "compiler_only": compiler, "differ": diff[:200], "unread": bad[:200]})
+    return report
+
+
 def kind_of(path, rt, index):
     name = path.rsplit("/", 1)[-1]
     if is_bytecode(path):
@@ -774,13 +999,14 @@ def where(root, site):
 
 
 def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecode=None, deadline=None,
-          versions=None):
+          versions=None, libraries=None, compiler=None):
     """Compare each bundled runtime with upstream. `bytecode`, given, returns the first 16 bytes
     of those listed .pyc files it can read, so the caches no archive holds can be sorted by their
     headers. `versions` gives {path: version} for each python3XY.dll whose version was read
-    (dll_versions). Past `deadline` (time.monotonic()) no more archives are fetched."""
+    (dll_versions), `libraries` the modules of each base_library.zip (read_libraries). Past
+    `deadline` (time.monotonic()) no more archives are fetched."""
     index = manifest_index(files)
-    up = Upstream(get or get_bytes, cache, deadline)
+    up = Upstream(get or get_bytes, cache, deadline, compiler)
     runtimes = find_runtimes(index)
     mine, outside = [[] for _ in runtimes], 0
     for p in index:
@@ -806,6 +1032,14 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
             ucrt = {"status": f"not checked: {e}"}
         if ucrt is not None:
             rt.report["ucrt"] = ucrt
+        try:
+            library = check_library(rt, index, up, libraries, matched, differ)
+        except Unreachable as e:
+            library = {"status": f"not checked: {e}", "retry": True}
+        except BundleError as e:
+            library = {"status": f"not checked: {e}"}
+        if library is not None:
+            rt.report["library"] = library
         pkgs = []
         for name, version in dists(rt.site, index):
             pkgs.append(check_package(rt, index, up, name, version, matched, differ))
@@ -845,7 +1079,7 @@ LISTED = ("startup", "other")  # named one by one in the report
 def complete(rt):
     """Whether every archive this runtime's check needed was reached in time."""
     return (not rt["interpreter"].get("retry") and not rt.get("ucrt", {}).get("retry")
-            and not any(p.get("retry") for p in rt["packages"]))
+            and not rt.get("library", {}).get("retry") and not any(p.get("retry") for p in rt["packages"]))
 
 
 def problems(report, index):
@@ -895,6 +1129,18 @@ def render(item, hcontent, report, sizes, limit=40):
                          f"{uc['differ']} differ")
         elif uc:
             lines.append(f"  C runtime ({uc['files']} files): {uc['status']}")
+        lib = rt.get("library")
+        if lib and lib["status"] == "checked":
+            for one in lib["libraries"]:
+                if "modules" not in one:
+                    lines.append(f"  {one['path']}: {one['status']}")
+                    continue
+                lines.append(f"  {one['path']}: {one['modules']} modules against {lib['source']}, compiled by "
+                             f"{lib['compiler']} at level {one['optimize']}: {one['identical']} identical, "
+                             f"{one['compiler_only']} differ in instructions alone (compiler), {len(one['differ'])} differ, "
+                             f"{len(one['unread'])} not read")
+        elif lib:
+            lines.append(f"  {LIBRARY} ({lib['files']} files): {lib['status']}")
         if rt["site"] is None:
             lines.append("  packages: no site-packages folder")
         else:

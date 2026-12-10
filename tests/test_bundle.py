@@ -1,14 +1,18 @@
 """The bundle check against a fake PyPI and python-build-standalone."""
 
 import hashlib
+import importlib.util
 import io
 import json
+import marshal
+import subprocess
+import sys
 import tarfile
 import zipfile
 
 import pytest
 
-from rim_sentinel import bundle, cli
+from rim_sentinel import bundle, cli, pycode
 from rim_sentinel.bundle import BundleError, NotFound
 from rim_sentinel.fetch import ManifestFile
 
@@ -702,3 +706,182 @@ def test_a_ucrt_copied_from_windows_names_no_sdk_and_is_left_to_the_report():
     m, files = ucrt_app()
     (rt,) = bundle.check(m, get=FakeNuGet(), versions={})["runtimes"]
     assert rt["ucrt"]["status"] == "not checked: no Windows SDK version read from its ucrtbase.dll"
+
+
+# ---- base_library.zip: PyInstaller's standard library, module by module --------------------------
+
+STDLIB = {"os.py": '"""OS routines."""\nimport sys\nsep = "/"\ndef join(a, *p):\n    """Join."""\n    return sep.join((a, *p))\n',
+          "encodings/__init__.py": "def search_function(name):\n    return None\n",
+          "encodings/ascii.py": "class Codec:\n    def encode(self, s):\n        return s.encode('ascii')\n",
+          "test/test_os.py": "X = 1\n"}
+SOURCE_URL = "https://www.python.org/ftp/python/3.11.0/Python-3.11.0.tgz"
+LIB_DIR = "App/_internal/base_library.zip"
+
+
+class FakeSourceOrg(FakePythonOrg):
+    """python.org listing 3.11.0's source tarball beside its embeddable package."""
+
+    def __init__(self, stdlib=STDLIB):
+        super().__init__()
+        self.source = tarred({f"Python-3.11.0/Lib/{k}": v.encode() for k, v in stdlib.items()})
+
+    def __call__(self, url):
+        if url == f"{API}/release_file/?release=766":
+            self.calls.append(url)
+            listed = json.loads(super().__call__(url))
+            listed.append({"url": SOURCE_URL, "sha256_sum": "", "filesize": len(self.source),
+                           "md5_sum": hashlib.md5(self.source).hexdigest()})
+            return json.dumps(listed).encode()
+        if url == SOURCE_URL:
+            self.calls.append(url)
+            return self.source
+        return super().__call__(url)
+
+
+class Compiler:
+    """The Python running the tests, named as the release `used`."""
+
+    def __init__(self, used="3.11.0"):
+        self.used, self.calls = used, 0
+
+    def __call__(self, version, timeout):
+        self.calls += 1
+        return sys.executable, self.used
+
+
+def library(tmp_path, sources=None, optimize=0, extra=None, change=None):
+    """A base_library.zip laid out as archives.py writes an opened zip, compiled here, read back."""
+    folder = tmp_path / "mod" / LIB_DIR
+    for rel, src in (sources or {k: v for k, v in STDLIB.items() if not k.startswith("test/")}).items():
+        code = compile(src, rel, "exec", dont_inherit=True, optimize=optimize)
+        if change and rel == change[0]:
+            code = change[1](code)
+        out = folder / (rel[:-3] + ".pyc")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+    for rel, data in (extra or {}).items():
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_bytes(data)
+    return bundle.read_libraries(tmp_path / "mod", [LIB_DIR, "App/App.exe"])
+
+
+def check_frozen(tmp_path, libraries, compiler=None, get=None):
+    return bundle.check(frozen_app(), get=get or FakeSourceOrg(), cache=tmp_path / "cache",
+                        versions={"App/_internal/python311.dll": "3.11.0"}, libraries=libraries,
+                        compiler=compiler or Compiler())
+
+
+def test_a_base_library_compiled_from_the_releases_source_is_identical(tmp_path):
+    up, compiler = FakeSourceOrg(), Compiler()
+    libs = library(tmp_path)
+    assert sorted(libs[LIB_DIR]["modules"]) == ["encodings/__init__.pyc", "encodings/ascii.pyc", "os.pyc"]
+    report = check_frozen(tmp_path, libs, compiler, up)
+    (rt,) = report["runtimes"]
+    (one,) = rt["library"]["libraries"]
+    assert (one["identical"], one["compiler_only"], one["differ"], one["optimize"]) == (3, 0, [], 0)
+    assert rt["unaccounted"]["other"] == ["App/_internal/ucrtbase.dll"]       # base_library.zip is accounted for
+    assert sorted(bundle.problems(report, bundle.manifest_index(frozen_app()))) == ["App/_internal/ucrtbase.dll"]
+    assert "3 identical" in bundle.render("1", "h", report, {})
+    # The second check reads the compiled reference from the cache: no download, no compile.
+    check_frozen(tmp_path, libs, compiler, up)
+    assert up.calls.count(SOURCE_URL) == 1
+
+
+def test_the_optimisation_level_the_app_was_built_at_is_found(tmp_path):
+    (rt,) = check_frozen(tmp_path, library(tmp_path, optimize=2))["runtimes"]
+    (one,) = rt["library"]["libraries"]
+    assert (one["identical"], one["optimize"], one["differ"]) == (3, 2, [])
+
+
+def test_a_changed_module_or_one_no_standard_library_holds_is_named(tmp_path):
+    changed = {k: v for k, v in STDLIB.items() if not k.startswith("test/")}
+    changed["os.py"] = changed["os.py"].replace('sep = "/"', 'sep = "/"\nimport socket')
+    changed["payload.py"] = "X = 1\n"
+    report = check_frozen(tmp_path, library(tmp_path, changed))
+    (rt,) = report["runtimes"]
+    assert rt["library"]["libraries"][0]["differ"] == ["os.pyc", "payload.pyc"]
+    assert rt["differ"] == [LIB_DIR, f"{LIB_DIR}/os.pyc", f"{LIB_DIR}/payload.pyc"]
+    found = bundle.problems(report, bundle.manifest_index(frozen_app()))
+    assert found[f"{LIB_DIR}/os.pyc"][0] == "differs from upstream"
+
+
+def bump_stack(code):
+    return code.replace(co_stacksize=code.co_stacksize + 1)
+
+
+class Reference:
+    """Upstream with CPython's standard library compiled by the Python running the tests, under
+    whatever release name `used` gives it."""
+
+    def __init__(self, tmp_path, used):
+        lib = tmp_path / "ref" / "Lib"
+        for rel, src in STDLIB.items():
+            (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lib / rel).write_text(src)
+        self.ref = json.loads(subprocess.run([sys.executable, "-I", pycode.__file__, "compile", str(lib)],
+                                             capture_output=True, check=True).stdout)
+        self.ref["version"] = used
+
+    def stdlib_bytecode(self, version):
+        return self.ref
+
+
+def test_instructions_alone_may_differ_only_when_the_compiler_is_not_the_release(tmp_path):
+    libs = library(tmp_path, change=("os.py", bump_stack))
+    rt = bundle.Runtime(root="App/_internal", site=None, report={"interpreter": {"status": "checked", "version": "3.11.0"}})
+    index = bundle.manifest_index(frozen_app())
+    for used, want in (("3.11.1", (2, 1, [])), ("3.11.0", (2, 0, ["os.pyc"]))):
+        matched, differ = {}, {}
+        report = bundle.check_library(rt, index, Reference(tmp_path / used, used), libs, matched, differ)
+        (one,) = report["libraries"]
+        assert (one["identical"], one["compiler_only"], one["differ"]) == want
+        assert (LIB_DIR in matched) == (used == "3.11.1") and (LIB_DIR in differ) == (used == "3.11.0")
+
+
+def test_a_module_that_cannot_be_read_leaves_the_zip_unaccounted(tmp_path):
+    libs = library(tmp_path, extra={"broken.pyc": importlib.util.MAGIC_NUMBER + bytes(12) + b"\xe3"})
+    assert "cut short" in libs[LIB_DIR]["modules"]["broken.pyc"]["error"]
+    (rt,) = check_frozen(tmp_path, libs)["runtimes"]
+    assert rt["library"]["libraries"][0]["unread"] == ["broken.pyc"]
+    assert LIB_DIR in rt["unaccounted"]["other"]
+
+
+def test_a_base_library_is_not_compared_without_its_modules_or_its_version(tmp_path):
+    (rt,) = check_frozen(tmp_path, {})["runtimes"]
+    assert rt["library"]["status"].startswith("not checked: its modules were not read")
+    assert LIB_DIR in rt["unaccounted"]["other"]
+    (rt,) = bundle.check(frozen_app(), get=refuse, libraries=library(tmp_path))["runtimes"]
+    assert rt["library"]["status"] == "not checked: the interpreter's exact version is not known"
+
+
+def test_a_compiler_out_of_time_is_retried_and_one_that_fails_is_reported(tmp_path):
+    def late(version, timeout):
+        raise bundle.Unreachable("uv install passed 900 s")
+
+    def broken(version, timeout):
+        raise BundleError("uv offers no CPython 3.11")
+
+    (rt,) = check_frozen(tmp_path, library(tmp_path), late)["runtimes"]
+    assert rt["library"]["retry"] and not bundle.complete(rt)
+    (rt,) = check_frozen(tmp_path, library(tmp_path), broken)["runtimes"]
+    assert rt["library"]["status"] == "not checked: uv offers no CPython 3.11" and bundle.complete(rt)
+
+
+def test_the_compiler_picks_the_release_or_the_closest_one_uv_offers(tmp_path, monkeypatch):
+    calls = []
+
+    def run(self, args, timeout):
+        calls.append(args[:2])
+        if args[1] == "list":
+            return json.dumps([{"implementation": "cpython", "version": v, "variant": "default"}
+                               for v in ("3.11.1", "3.11.3", "3.11.14")]
+                              + [{"implementation": "cpython", "version": "3.11.0", "variant": "freethreaded"},
+                                 {"implementation": "pypy", "version": "3.11.0"}])
+        return "/py/bin/python3.11\n" if args[1] == "find" else ""
+
+    monkeypatch.setattr(bundle.UvCompiler, "run", run)
+    assert bundle.UvCompiler(tmp_path)("3.11.0", 60) == ("/py/bin/python3.11", "3.11.1")
+    assert bundle.UvCompiler(tmp_path)("3.11.14", 60) == ("/py/bin/python3.11", "3.11.14")
+    assert calls[:3] == [["python", "list"], ["python", "install"], ["python", "find"]]
+    with pytest.raises(BundleError, match="final release"):
+        bundle.UvCompiler(tmp_path)("3.13.0rc1", 60)

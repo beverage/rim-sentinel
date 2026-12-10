@@ -271,7 +271,8 @@ loginctl enable-linger "$USER"    # keep the timer running while you are logged 
 The timer starts a run 5 minutes after the last one ends, so runs never overlap, and a run gets
 25 minutes. Under WSL the timer fires only while WSL is running. To keep runs out of the way of
 another heavy job on the same machine, set `YIELD_TO` in the env file to its systemd user units,
-separated by spaces: a run due while one of them runs is skipped.
+separated by spaces: a run due while one of them runs is skipped. Only the timer reads it: runs
+scheduled with cron, as on macOS, ignore it.
 
 To install on another machine over SSH instead, `deploy/deploy.sh` copies the code and tools to
 `~/rim-sentinel` there and installs the same units. It first runs the self-test on the machine
@@ -354,7 +355,7 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `ARCHIVE_MB` | 64 | largest zip fetched and opened; 0 skips zips as before |
 | `SIBLING_MAX` | 3 | most manifests of a creator's other items read to explain a new item's keys; 0 reads only local state |
 | `BUNDLE_MIN` | 15 | most minutes one bundle check spends fetching from upstream; 0 turns the check off in runs |
-| `YIELD_TO` | none | systemd user units, separated by spaces; a scheduled run due while one runs is skipped |
+| `YIELD_TO` | none | systemd user units, separated by spaces; a timer run due while one of them runs is skipped (cron runs ignore it) |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
 
 ## Checking a bundled Python
@@ -373,8 +374,20 @@ runtime's folder), or by a `site-packages` folder, and checked in two parts:
   its `python3XY.dll` carries (python.org writes it into the version resource). That is the
   build PyInstaller copies and Python's own embeddable package is. Names are matched without
   regard to case, as Windows matches them (`VCRUNTIME140.dll` is the package's
-  `vcruntime140.dll`). A PyInstaller app's `base_library.zip` is listed, since no upstream
-  archive holds it;
+  `vcruntime140.dll`);
+- a PyInstaller app's `base_library.zip`, the standard library modules Python needs to start,
+  which PyInstaller compiles on the build machine, so no upstream archive holds it. Its modules
+  are read while a scan's download is at hand, without unmarshalling them (`pycode.py`), and
+  compared with CPython's source of the interpreter's version from python.org (checked against
+  the MD5 and size python.org lists), compiled at each optimisation level. Two builds of one
+  source then match apart from file names and line numbers, so the zip counts as identical when
+  every module matches at one level. The compiler is that release, fetched with uv; uv lacks
+  some releases (3.11.0, for one), and then the closest release of the same minor version
+  compiles it, and a module whose instructions alone differ, every name, constant and variable
+  matching, is put down to the compiler and counted apart. A module that differs otherwise, or
+  that no standard library holds, is listed under the zip's path. uv keeps its Pythons under
+  `python/` in the data folder. `rim-sentinel bundle` downloads nothing of the mod, so it lists
+  the zip;
 - the Universal C Runtime beside a Windows interpreter (`ucrtbase.dll` and its
   `api-ms-win-*.dll` forwarders), which PyInstaller copies from the Windows SDK on the machine
   that built the app, against Microsoft's own package of that SDK on NuGet
