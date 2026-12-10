@@ -90,7 +90,7 @@ create table if not exists sentinel.runs (
                   'ok',                      -- polled, scanned what the budget allowed, synced
                   'partial',                 -- polled, then stopped early (a refused Steam login, a Supabase error)
                   'failed',                  -- did not poll (self-test failed, Steam unreachable)
-                  'skipped'                  -- did not start (run lock held, the logs-db job running)
+                  'skipped'                  -- did not start (run lock held, or a unit named by YIELD_TO running)
                 )),
   resumed_from  text check (resumed_from in ('local', 'supabase', 'default')),  -- where its checkpoint came from
   covered_from  timestamptz,
