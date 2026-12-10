@@ -9,6 +9,7 @@ Keys are coarse on purpose, so an ordinary update reads as no change:
   - P/Invoke by native module: `native|P/Invoke kernel32`
   - URLs by host: `url|example.com`
   - files by class, description and file name, without the version folder
+  - in-process script hosts by engine: `script-host|PowerShell`
 Notes are left out except URL hosts. Each key carries the highest tier seen for it, so a
 process call that gains a shell string moves from review to alert.
 """
@@ -19,7 +20,7 @@ from pathlib import PurePosixPath
 # The rule set keys come from (key_of here and the scanner's classes); change this when either
 # changes. A profile records the rule set it was made under, and one without a record was made
 # under FIRST_RULES.
-RULES = "2026-12-09c"
+RULES = "2026-12-10"
 FIRST_RULES = "2026-12-09"
 # Review-tier key classes and the rule set that introduced them. A profile made before a class
 # existed could not hold its keys, so they are not counted as gained against it. Alert classes
@@ -40,6 +41,8 @@ def key_of(f):
         return None
     if cls == "long-base64":
         return "long-base64"
+    if cls == "script-host":  # "PowerShell: System.Management.Automation.PowerShell::Create"
+        return f"script-host|{what.split(':', 1)[0]}"
     if cls in FILE_CLASSES:
         name = PurePosixPath((f.get("File") or "").replace("\\", "/")).name.lower()
         return f"{cls}|{what}|{name}"

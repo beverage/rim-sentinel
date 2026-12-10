@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Stand-ins for in-process script hosts, one entry type per engine the scanner names. The
+       canary calls them, so its metadata references the same namespaces a real host's caller
+       would. Nothing here runs or ships: build.sh copies only a renamed copy into the canary
+       mod, to stand for a shipped PowerShell SDK. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>ScriptHostStubs</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

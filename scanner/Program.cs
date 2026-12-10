@@ -189,9 +189,24 @@ sealed class Scanner
         @"|(javaw?(?:\.exe)?|jvm\.dll|libjvm\.(?:so|dylib))" +
         @"|(perl[\d.]*(?:\.exe)?|perl5\d+\.dll)" +
         @"|(ruby(?:\.exe)?|[\w-]*ruby\d+\.dll|libruby[\d.]*\.(?:so[\d.]*|dylib))" +
-        @"|(php(?:-cgi|-win)?(?:\.exe)?|php\d(?:ts)?\.dll))$",
+        @"|(php(?:-cgi|-win)?(?:\.exe)?|php\d(?:ts)?\.dll)" +
+        // In-process hosts: libraries that run scripts inside the game's own process.
+        @"|(System\.Management\.Automation\.dll|Microsoft\.PowerShell\.[\w.]+\.dll|pwsh(?:\.exe)?|powershell(?:_ise)?\.exe)" +
+        @"|(IronPython(?:\.[\w.]+)?\.dll|ipyw?(?:32|64)?\.exe)" +
+        @"|(IronRuby(?:\.[\w.]+)?\.dll)" +
+        @"|(Microsoft\.Scripting(?:\.Metadata)?\.dll|Microsoft\.Dynamic\.dll)" +
+        @"|(Jint\.dll|NiL\.JS\.dll|YantraJS[\w.]*\.dll|JavaScriptEngineSwitcher\.[\w.]+\.dll|ChakraCore\.dll|libChakraCore\.(?:so|dylib))" +
+        @"|(ClearScript[\w.\-]*\.dll)" +
+        @"|(MoonSharp\.Interpreter\.dll|NLua\.dll|KeraLua\.dll|Neo\.Lua\.dll|UniLua\.dll|KopiLua\.dll|x?lua[\d.]*\.dll|lib(?:x)?lua[\d.]*\.(?:so[\d.]*|dylib)|lua(?:jit)?[\d.]*(?:\.exe)?)" +
+        @"|(Microsoft\.CodeAnalysis\.(?:CSharp\.|VisualBasic\.)?Scripting\.dll|Mono\.CSharp\.dll)" +
+        @"|(Python\.Runtime\.dll)" +
+        @"|(Microsoft\.JScript\.dll))$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly string[] Languages = { "Python", "Node.js", "Java", "Perl", "Ruby", "PHP" };
+    static readonly string[] Languages =
+    {
+        "Python", "Node.js", "Java", "Perl", "Ruby", "PHP",
+        "PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "Lua", "C# script", "Python.NET", "JScript",
+    };
 
     static Finding BundledInterpreter(string path, string kind)
     {
@@ -359,7 +374,7 @@ static class AssemblyScan
             foreach (var s in strings) firstUse.TryAdd(s, where);
             string context = Context(strings);
             // Joined, so Process.Start("cmd.exe", "/c ...") reads as one command line.
-            bool shell = Rules.Shell.IsMatch(string.Join(" ", strings));
+            bool shell = Rules.ShellMatch(string.Join(" ", strings)).Success;
             string send = null;   // the first call in this method that sends data out
             bool reads = false;   // whether this method also reads local files
             foreach (var h in calls)
@@ -374,6 +389,7 @@ static class AssemblyScan
                     if (cls == "process" && shell) Add("alert", cls, what + " (shell command in the same method)", where, context);
                     else Add(tier, cls, what, where, context);
                 }
+                if (Rules.ScriptHost(type) is { } engine) Add("alert", "script-host", $"{engine}: {what}", where, context);
                 if (send == null && Rules.Sends(type, member)) send = what;
                 if (Rules.ReadsLocalFiles(type, member, first)) reads = true;
             }
@@ -388,8 +404,10 @@ static class AssemblyScan
             if (calledRefs.Contains(h)) continue;
             var target = Resolve(md, sig, h, out _);
             if (target == null) continue;
+            var what = $"{Rules.StripGeneric(target.Value.type)}::{target.Value.member}";
             foreach (var (tier, cls) in Rules.Call(target.Value.type, target.Value.member, target.Value.first))
-                Add(tier, cls, $"{Rules.StripGeneric(target.Value.type)}::{target.Value.member}", "(referenced, no call found)", null);
+                Add(tier, cls, what, "(referenced, no call found)", null);
+            if (Rules.ScriptHost(target.Value.type) is { } engine) Add("alert", "script-host", $"{engine}: {what}", "(referenced, no call found)", null);
         }
 
         // 3. Every string literal in the user-string heap.
@@ -437,6 +455,15 @@ static class AssemblyScan
         // 5. Names a compiler would not produce, and obfuscator markers.
         int names = 0, weird = 0;
         void Name(string n) { names++; if (Rules.WeirdName(n)) weird++; }
+        // A script host's types defined here (the library itself, or one merged or compiled in,
+        // whose calls are then internal) or referenced with no call found above (typeof, dynamic):
+        // the first type per engine.
+        var hostTypes = new HashSet<(string how, string engine)>();
+        void HostType(string how, string type)
+        {
+            if (Rules.ScriptHost(type) is { } engine && hostTypes.Add((how, engine)))
+                Add("alert", "script-host", $"{engine}: {how} {type}", null, null);
+        }
         foreach (var th in md.TypeDefinitions)
         {
             var td = md.GetTypeDefinition(th);
@@ -444,6 +471,7 @@ static class AssemblyScan
             Name(n);
             var marker = Rules.ObfuscatorMarker(n);
             if (marker != null) Add("review", "obfuscation", $"type {Names.TypeDef(md, th)} ({marker})", null, null);
+            HostType("defines", Names.TypeDef(md, th));
         }
         foreach (var mh in md.MethodDefinitions) Name(md.GetString(md.GetMethodDefinition(mh).Name));
         foreach (var fh in md.FieldDefinitions) Name(md.GetString(md.GetFieldDefinition(fh).Name));
@@ -451,6 +479,7 @@ static class AssemblyScan
         {
             var marker = Rules.ObfuscatorMarker(md.GetString(md.GetTypeReference(th).Name));
             if (marker != null) Add("review", "obfuscation", $"references {Names.TypeRef(md, th)} ({marker})", null, null);
+            HostType("references", Names.TypeRef(md, th));
         }
         if (weird >= 5 && weird * 20 >= names)
             Add("review", "obfuscation", $"{weird} of {names} names unprintable", null, null);
@@ -527,6 +556,51 @@ static class Rules
 
     public static string StripGeneric(string t) { int i = t.IndexOf('<'); return i < 0 ? t : t[..i]; }
 
+    // In-process script hosts. A host runs code this scanner never reads, kept in a string or a
+    // file, and from inside the script it reaches processes, the network and files by name, so
+    // nothing in the mod's own assemblies need reference them. Findings name the engine first
+    // ("PowerShell: ..."), and a version's key is the engine, not the type. A name ending in a
+    // dot is a namespace and matches everything in it; any other name is one type and its nested
+    // types (Jurassic's namespace is a word a dinosaur mod could use).
+    static readonly (string name, string engine)[] Hosts =
+    {
+        ("System.Management.Automation.", "PowerShell"), ("Microsoft.PowerShell.", "PowerShell"),
+        ("IronPython.", "IronPython"), ("IronRuby.", "IronRuby"), ("Microsoft.Scripting.Hosting.", "DLR"),
+        ("Jint.", "JavaScript"), ("Jurassic.ScriptEngine", "JavaScript"), ("Jurassic.Compiler.", "JavaScript"),
+        ("NiL.JS.", "JavaScript"), ("YantraJS.", "JavaScript"), ("JavaScriptEngineSwitcher.", "JavaScript"),
+        ("Microsoft.ClearScript.", "ClearScript"), ("Microsoft.JScript.", "JScript"),
+        ("MoonSharp.Interpreter.", "Lua"), ("NLua.", "Lua"), ("KeraLua.", "Lua"), ("XLua.", "Lua"),
+        ("Neo.IronLua.", "Lua"), ("UniLua.", "Lua"), ("KopiLua.", "Lua"),
+        ("Python.Runtime.", "Python.NET"),
+        ("Microsoft.CodeAnalysis.Scripting.", "C# script"), ("Microsoft.CodeAnalysis.CSharp.Scripting.", "C# script"),
+        ("Microsoft.CodeAnalysis.VisualBasic.Scripting.", "C# script"), ("Mono.CSharp.", "C# script"),
+    };
+
+    public static string ScriptHost(string type)
+    {
+        var t = StripGeneric(type);
+        foreach (var (name, engine) in Hosts)
+            if (t.StartsWith(name, StringComparison.Ordinal)
+                && (name.EndsWith('.') || t.Length == name.Length || t[name.Length] == '/'))
+                return engine;
+        return null;
+    }
+
+    // A host named in a string: a type or assembly loaded by reflection, from a path outside the
+    // mod (Windows PowerShell's own copy, say), leaves no reference for ScriptHost to find.
+    static readonly (Regex pattern, string engine)[] HostNames =
+    {
+        (new(@"System\.Management\.Automation\b|Microsoft\.PowerShell\.\w", RegexOptions.IgnoreCase | RegexOptions.Compiled), "PowerShell"),
+        (new(@"IronPython\.Hosting\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "IronPython"),
+        (new(@"Microsoft\.Scripting\.Hosting\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "DLR"),
+        (new(@"\bJint\.Engine\b|\bJurassic\.ScriptEngine\b|\bJavaScriptEngineSwitcher\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "JavaScript"),
+        (new(@"Microsoft\.ClearScript\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ClearScript"),
+        (new(@"Microsoft\.JScript\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "JScript"),
+        (new(@"MoonSharp\.Interpreter\.Script\b|\bNLua\.Lua\b|\bXLua\.LuaEnv\b|\bNeo\.IronLua\.Lua\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Lua"),
+        (new(@"\bPython\.Runtime\.PythonEngine\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Python.NET"),
+        (new(@"Mono\.CSharp\.Evaluator\b|Microsoft\.CodeAnalysis\.(?:CSharp\.|VisualBasic\.)?Scripting\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "C# script"),
+    };
+
     public static IEnumerable<(string tier, string cls)> Call(string type, string member, string first)
     {
         var t = StripGeneric(type);
@@ -548,6 +622,7 @@ static class Rules
             yield return member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetProcessById" or "set_StartInfo"
                 ? ("alert", "process") : ("note", "process-info");
         if (t == "System.Diagnostics.ProcessStartInfo") yield return ("alert", "process");
+        if (t == "Microsoft.VisualBasic.Interaction" && member == "Shell") yield return ("alert", "process");
 
         if (t == "System.Runtime.InteropServices.Marshal")
             yield return member == "GetDelegateForFunctionPointer" ? ("review", "native") : ("note", "interop");
@@ -624,6 +699,13 @@ static class Rules
         @"|\bpython[\d.]*w?(\.exe)?\s+-[cm]\b|\bpython[\d.]*w?\.exe\b|\bnode(\.exe)?\s+-e\b|\bnode\.exe\b|\bjavaw?(\.exe)?\s+-jar\b|\bjavaw?\.exe\b" +
         @"|\bperl(\.exe)?\s+-e\b|\bruby(\.exe)?\s+-e\b|\bphp(\.exe)?\s+-r\b|\b[cw]script(\.exe)?\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // PowerShell run in-process takes no powershell.exe: what gives it away is the cmdlets. Tried
+    // only when Shell finds nothing, so a string matching both reports Shell's match, the text
+    // its shell-string key is made from.
+    public static readonly Regex Cmdlets = new(
+        @"Invoke-Expression|\biex\b|Invoke-WebRequest|\biwr\s|Invoke-RestMethod|Start-Process|Add-Type|\.DownloadString\(|-EncodedCommand|-ExecutionPolicy\s+Bypass|Set-MpPreference",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public static Match ShellMatch(string s) => Shell.Match(s) is { Success: true } m ? m : Cmdlets.Match(s);
     // Native entry points that start a process: Win32, the C runtime, POSIX.
     public static readonly Regex NativeProcess = new(
         @"^(CreateProcess\w*|ShellExecute\w*|WinExec|_?w?system|_?w?popen|_?w?spawn\w*|_?w?exec[lv]\w*|posix_spawn\w*|v?fork)$",
@@ -646,7 +728,9 @@ static class Rules
     {
         if (Exfil.IsMatch(s)) yield return ("alert", "exfil-endpoint", Exfil.Match(s).Value);
         if (SecretPath.IsMatch(s)) yield return ("alert", "secret-path", SecretPath.Match(s).Value);
-        if (Shell.IsMatch(s)) yield return ("review", "shell-string", Shell.Match(s).Value);
+        if (ShellMatch(s) is { Success: true } sm) yield return ("review", "shell-string", sm.Value);
+        foreach (var (pattern, engine) in HostNames)
+            if (pattern.Match(s) is { Success: true } hm) yield return ("alert", "script-host", $"{engine}: {hm.Value}");
         if (OddHost.IsMatch(s)) yield return ("review", "suspicious-host", OddHost.Match(s).Value);
         if (ApiByName.IsMatch(s)) yield return ("review", "api-by-name", s);
         foreach (Match m in Ip.Matches(s))

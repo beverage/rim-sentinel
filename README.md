@@ -40,11 +40,15 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    A version raises:
    - an **alert** for an alert-tier key it gained, or holds on first sight: any process call
      (starting, killing or listing processes, directly or through P/Invoke), a bundled
-     interpreter (Python, Node.js, Java, Perl, Ruby, PHP), a webhook URL, browser or Discord
-     token paths, Windows DPAPI, an executable named as an image or text file;
+     interpreter (Python, Node.js, Java, Perl, Ruby, PHP) or script host library, a script host
+     run in the game's own process (PowerShell, IronPython, IronRuby, JavaScript, ClearScript,
+     JScript.NET, Lua, Python through pythonnet, C# scripting), whether the code calls it,
+     references its types, compiles it in, or names it in a string to load by reflection, a
+     webhook URL, browser or Discord token paths, Windows DPAPI, an executable named as an image
+     or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
-     loading assemblies from bytes, registry, and the rest of the 26 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 27 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
    An item seen for the first time is a baseline: only its alerts count. A version that ships a
@@ -58,8 +62,11 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
 
 Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
 flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
-a fake ELF, a fake Python binary and a PowerShell script. The run stops with an alert unless the
-canary trips all 26 alert and review classes.
+a fake ELF, a fake Python binary, a stand-in PowerShell SDK and a PowerShell script. Its calls
+into script hosts go to empty stand-in types (`scanner/canary/stubs/`), one per engine. The run
+stops with an alert unless the canary trips all 27 alert and review classes, finds each script
+host by call, by type reference and in the stand-in SDK, and reports the PowerShell cmdlet, the
+host named in a string and the Visual Basic process call.
 
 ## Why updates are compared, not judged alone
 
@@ -269,8 +276,15 @@ from Steam's current record of the item, which can size only the item's current 
   is an alert. A bundled Python is the exception: its files are compared with upstream on every
   scanned version. A version that changes only files skipped by extension (`pyvenv.cfg`, say)
   or beyond `CAP_MB` matches its predecessor's code, is carried, and is not checked. A `.pyc`
-  beyond `CAP_MB` is not downloaded, so its header is not read. The process check names an interpreter only when its name is written out in the
-  code.
+  beyond `CAP_MB` is not downloaded, so its header is not read. The process check names an
+  interpreter only when its name is written out in the code.
+- A script host is keyed by engine, so once a mod has been reported for hosting PowerShell, an
+  update that changes the script it runs, in a string or in a file beside it, reads as no
+  change. PowerShell run in-process needs no `powershell.exe`, so its cmdlets
+  (`Invoke-Expression`, `Invoke-WebRequest`, `Start-Process`, `Add-Type` and others) count as
+  shell strings. A COM object created by name can start a process (`WScript.Shell`) or run
+  VBScript in-process (`MSScriptControl.ScriptControl`), and creating one is not an alert: the
+  name `WScript` is a shell string, for review, and `MSScriptControl` is not flagged.
 - `Application.OpenURL` is a note, not a process call, though a file path passed to it opens
   through the OS.
 - Renaming alone does not trip the obfuscation check: obfuscators are found by the marker types

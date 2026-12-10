@@ -39,4 +39,6 @@ cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disgui
 echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file
 mkdir -p "$out/engine/bin"
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/engine/bin/python3"     # bundled-interpreter
+mkdir -p "$out/engine/pwsh"
+cp "$here/bin/out/ScriptHostStubs.dll" "$out/engine/pwsh/System.Management.Automation.dll"  # bundled-interpreter (PowerShell SDK)
 echo "canary mod at $out"

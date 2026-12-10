@@ -17,6 +17,22 @@ def test_keys_are_coarse():
         "script-file|.ps1 file|setup.ps1"
 
 
+def test_script_hosts_are_keyed_by_engine():
+    # A host used through more types in an update is no new capability; another engine is.
+    p = profile.build([
+        f("alert", "script-host", "PowerShell: System.Management.Automation.PowerShell::Create"),
+        f("alert", "script-host", "PowerShell: System.Management.Automation.Runspaces.RunspaceFactory::CreateRunspace"),
+        f("alert", "script-host", "PowerShell: System.Management.Automation", where="(string heap)"),
+        f("alert", "script-host", "C# script: Mono.CSharp.Evaluator::Evaluate (referenced, no call found)"),
+    ], [])
+    assert p["keys"] == {"script-host|PowerShell": "alert", "script-host|C# script": "alert"}
+    prev = profile.build([f("alert", "script-host", "Lua: MoonSharp.Interpreter.Script::DoString")], ["a.dll"])
+    cur = profile.build([f("alert", "script-host", "Lua: MoonSharp.Interpreter.Table::Get"),
+                         f("alert", "script-host", "Lua: NLua.Lua::DoString")], ["a.dll"])
+    assert profile.diff(prev, cur)["alert"] == []
+    assert profile.diff(prev, p | {"asm": ["a.dll"]})["alert"] == ["script-host|C# script", "script-host|PowerShell"]
+
+
 def test_notes_other_than_urls_are_left_out():
     assert profile.key_of(f("note", "emit", "System.Reflection.Emit.OpCodes::Call")) is None
     assert profile.key_of(f("note", "steam", "Steamworks.SteamUGC::GetItemState")) is None

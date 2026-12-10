@@ -35,8 +35,22 @@ from . import bundle, config, pipeline, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
-CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "secret-path", "secrets"}
-CANARY_MIN_CLASSES = 26
+CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "script-host", "secret-path",
+                 "secrets"}
+CANARY_MIN_CLASSES = 27
+# Script hosts the canary uses: each must be found by call, as a type its stand-in library
+# defines, and as a type the canary references.
+CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
+                  "Python.NET", "C# script"}
+# Findings of routes whose class another canary entry already trips: (class, what).
+CANARY_FINDINGS = {
+    ("bundled-interpreter", "PowerShell interpreter"),
+    ("script-host", "PowerShell: System.Management.Automation"),
+    ("shell-string", "iex"),
+    ("process", "Microsoft.VisualBasic.Interaction::Shell (shell command in the same method)"),
+}
+HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
+               ("references", lambda w: ": references " in w))
 
 
 def today():
@@ -73,11 +87,23 @@ def selftest(cfg):
         findings = scanner.scan(cfg.canary, out)
     except ScanError as e:
         return False, f"self-test: scanner failed: {e}"
-    alerts = {f["Class"] for f in findings if f["Tier"] == "alert"}
     classes = {f["Class"] for f in findings if f["Tier"] in ("alert", "review")}
-    ok = CANARY_ALERTS <= alerts and len(classes) >= CANARY_MIN_CLASSES
+    missing = canary_gaps(findings)
+    ok = not missing and len(classes) >= CANARY_MIN_CLASSES
     return ok, (f"self-test {'passed' if ok else 'FAILED'}: canary tripped {len(classes)} alert and review classes"
-                + ("" if ok else f", alert classes missing: {sorted(CANARY_ALERTS - alerts)}"))
+                + ("" if not missing else f", missing: {missing}"))
+
+
+def canary_gaps(findings):
+    """What the canary should have tripped and did not: alert classes, host routes, single findings."""
+    alerts = {f["Class"] for f in findings if f["Tier"] == "alert"}
+    missing = [f"alert {c}" for c in sorted(CANARY_ALERTS - alerts)]
+    hosts = [f["What"] for f in findings if f["Class"] == "script-host"]
+    for route, picks in HOST_ROUTES:
+        engines = {w.split(":", 1)[0] for w in hosts if picks(w)}
+        missing += [f"script-host {route} {e}" for e in sorted(CANARY_ENGINES - engines)]
+    have = {(f["Class"], f["What"]) for f in findings}
+    return missing + [f"{c} {w}" for c, w in sorted(CANARY_FINDINGS - have)]
 
 
 def poll(cfg, store, since_hours=2.0, margin=3600, now=None):
