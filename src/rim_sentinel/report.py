@@ -10,6 +10,10 @@ SECTIONS = [
     ("first-code", "First assembly in an update", "The last version shipped no .dll or .exe; this one does."),
     ("gain", "Gained capabilities", ("Review-tier keys the last version of the item did not have, or the first "
      "version of an item published days before it carried.")),
+    ("creator-files", "Files from the creator's own items", ("Keys a newly published item's first version "
+     "would report as gains, where every file behind the key is byte for byte in an older item by the same Steam "
+     "account: a split-off or a re-upload. Each key names the item; an alert key is listed here too and stays an "
+     "alert.")),
     ("repost", "Another author's package ID or namespaces", ("A newly published item that shares its packageId or "
      "the namespaces its code defines with an older item by another Steam account: a repost, a continuation or a "
      "fork. Each key names the other item.")),
@@ -60,8 +64,12 @@ def build(store, day):
             lines.append(f"- **{d['title']}** ({e['subs']} subscribers) {LINK.format(e['id'])}, "
                          f"version {e['hcontent']} of {utc(d['time_updated'])}, "
                          f"compared with {d['previous'] or 'nothing'}")
+            for it in d.get("items") or []:
+                lines.append(f"  - shares {it['files']} file{'s' if it['files'] != 1 else ''} with "
+                             f"{it['title'] or 'untitled'} {LINK.format(it['id'])}")
+            held = d.get("creator_files") or {}
             for k in d["keys"]:
-                lines.append(f"  - `{k}`")
+                lines.append(f"  - `{k}`" + (f" (also in {', '.join(held[k])})" if k in held else ""))
                 for s in d["samples"].get(k, [])[:2]:
                     lines.append(f"    - {s}")
         lines.append("")

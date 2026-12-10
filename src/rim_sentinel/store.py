@@ -209,6 +209,15 @@ class Store:
                         "package_id": about.get("package_id"), "ns": json.loads(r["profile"] or "{}").get("ns") or []})
         return out
 
+    def by_creator(self, creator):
+        """The newest finished version of each item the account published, with the item's title,
+        publication time and subscribers: rows of id, hcontent, files, title, created, subs."""
+        return self.db.execute(
+            "SELECT v.id, v.hcontent, v.files, i.title, i.created, i.subs, i.creator FROM versions v JOIN items i USING(id)"
+            " WHERE i.creator=? AND v.status IN ('scanned','carried')"
+            " AND v.time_updated = (SELECT MAX(time_updated) FROM versions w"
+            "   WHERE w.id=v.id AND w.status IN ('scanned','carried'))", (str(creator),)).fetchall()
+
     def unsynced(self, limit):
         return self.db.execute(
             "SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"

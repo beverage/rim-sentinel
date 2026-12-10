@@ -53,6 +53,7 @@ class Config:
     login_gap: float = 10.0
     bundle_min: float = 15.0
     archive_bytes: int = 0
+    sibling_max: int = 3
     supabase_url: str | None = None
     supabase_key: str | None = None
     supabase_env: str | None = None
@@ -96,6 +97,7 @@ def load():
         login_gap=float(get("LOGIN_GAP_S", "10")),
         bundle_min=float(get("BUNDLE_MIN", "15")),
         archive_bytes=int(get("ARCHIVE_MB", "64")) * 1024 * 1024,
+        sibling_max=int(get("SIBLING_MAX", "3")),
         supabase_url=get("SUPABASE_URL") or sb.get("SUPABASE_URL") or None,
         supabase_key=get("SUPABASE_SECRET_KEY") or sb.get("SUPABASE_SECRET_KEY") or None,
         supabase_env=get("SUPABASE_ENV") or None,
