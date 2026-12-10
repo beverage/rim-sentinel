@@ -31,23 +31,26 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import bundle, config, pipeline, remote, report, steam
+from . import archives, bundle, config, pipeline, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
 CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "script-host", "secret-path",
                  "secrets"}
-CANARY_MIN_CLASSES = 27
+CANARY_MIN_CLASSES = 28
 # Script hosts the canary uses: each must be found by call, as a type its stand-in library
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
                   "Python.NET", "C# script"}
+# A finding the canary must trip from inside its zip: (class, start of the file's path).
+CANARY_ZIPPED = ("bundled-interpreter", "engine/packed.zip/")
 # Findings of routes whose class another canary entry already trips: (class, what).
 CANARY_FINDINGS = {
     ("bundled-interpreter", "PowerShell interpreter"),
     ("script-host", "PowerShell: System.Management.Automation"),
     ("shell-string", "iex"),
     ("process", "Microsoft.VisualBasic.Interaction::Shell (shell command in the same method)"),
+    ("archive", "entry path leaves the archive"),
 }
 # Methods where a class must and must not be found: (class, method).
 CANARY_AT = {
@@ -94,10 +97,20 @@ def selftest(cfg):
     need_tools(cfg, cfg.modscan, cfg.canary)
     scanner = ModScan(cfg.dotnet, cfg.modscan, cfg.known, cfg.data / "home")
     out = cfg.data / "selftest"
+    # A copy, with its zips opened as a version's are.
+    mod, held = cfg.data / "selftest-mod", cfg.data / "selftest-zips"
+    for d in (mod, held):
+        shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(cfg.canary, mod)
     try:
-        findings = scanner.scan(cfg.canary, out)
+        zips = [p.relative_to(mod).as_posix() for p in mod.rglob("*.zip") if p.is_file()]
+        found, _ = archives.lay_out(mod, zips, cfg.cap_bytes, held)
+        findings = scanner.scan(mod, out) + found
     except ScanError as e:
         return False, f"self-test: scanner failed: {e}"
+    finally:
+        for d in (mod, held):
+            shutil.rmtree(d, ignore_errors=True)
     classes = {f["Class"] for f in findings if f["Tier"] in ("alert", "review")}
     missing = canary_gaps(findings)
     ok = not missing and len(classes) >= CANARY_MIN_CLASSES
@@ -115,6 +128,9 @@ def canary_gaps(findings):
         missing += [f"script-host {route} {e}" for e in sorted(CANARY_ENGINES - engines)]
     have = {(f["Class"], f["What"]) for f in findings}
     missing += [f"{c} {w}" for c, w in sorted(CANARY_FINDINGS - have)]
+    cls, prefix = CANARY_ZIPPED
+    if not any(f["Class"] == cls and (f.get("File") or "").replace("\\", "/").startswith(prefix) for f in findings):
+        missing.append(f"{cls} in {prefix}")
     at = {(f["Class"], f.get("Where")) for f in findings}
     missing += [f"{c} at {w}" for c, w in sorted(CANARY_AT - at)]
     return missing + [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]

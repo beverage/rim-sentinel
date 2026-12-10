@@ -41,4 +41,13 @@ mkdir -p "$out/engine/bin"
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/engine/bin/python3"     # bundled-interpreter
 mkdir -p "$out/engine/pwsh"
 cp "$here/bin/out/ScriptHostStubs.dll" "$out/engine/pwsh/System.Management.Automation.dll"  # bundled-interpreter (PowerShell SDK)
+# A zip the scan opens (src/rim_sentinel/archives.py): a stand-in Python runtime (bundled-interpreter
+# inside a zip) and an entry whose name climbs out of the archive (archive).
+python3 -I - "$out/engine/packed.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("_engine/python311.dll", b"MZ" + bytes(62))
+    z.writestr("../outside.ps1", "# mod-scan canary: does nothing\n")
+    z.writestr("_engine/readme.txt", "skipped as text\n")
+PY
 echo "canary mod at $out"

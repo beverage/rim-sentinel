@@ -539,3 +539,76 @@ def test_the_first_alert_promises_no_bundle_check_while_it_is_off(env):
     run_one(cfg, store, fetcher, scanner, 1001)
     (alert,) = (cfg.data / "alerts").glob("*.md")
     assert "Python interpreter" in alert.read_text() and "second alert" not in alert.read_text()
+
+
+def zip_of(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries:
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+class ListingScanner:
+    """Lists what it was handed and, as mod-scan does, alerts on a Python runtime by name."""
+
+    def __init__(self):
+        self.seen = []
+
+    def scan(self, root, out):
+        files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+        self.seen.append(files)
+        return [{"Tier": "alert", "Class": "bundled-interpreter", "What": "Python interpreter", "Where": None,
+                 "Context": "native Windows", "File": p} for p in files if p.endswith("python311.dll")]
+
+
+def test_a_zip_is_fetched_with_the_code_and_scanned_inside(env):
+    cfg, store, fetcher, _ = env
+    cfg.archive_bytes = 10**6
+    scanner = ListingScanner()
+    dll = ("1.6/Assemblies/Foo.dll", 4096, "a" * 40)
+    assets = zip_of([("Textures/a.png.dds.split", b"x"), ("bake.manifest", b"m")])
+    plain = zip_of([("Server/Server.dll", b"MZ"), ("README.txt", b"hi")])
+    packed = zip_of([("Server/Server.dll", b"MZ"), ("_engine/python311.dll", b"MZ"), ("../up.ps1", b"x")])
+    big = ("Big.zip", 2 * 10**6, "b" * 40)
+    fetcher.versions = {
+        "h1": [dll, ("Assets.zip", len(assets), "y" * 40), ("Hosting/Host.zip", len(plain), "z" * 40), big],
+        "h2": [dll, ("Assets.zip", len(assets), "y" * 40), ("Hosting/Host.zip", len(plain), "z" * 40), big,
+               ("Textures/a.png", 10, "p" * 40)],
+        "h3": [dll, ("Assets.zip", len(assets), "y" * 40), ("Hosting/Host.zip", len(packed), "w" * 40), big],
+    }
+    fetcher.content = {"Assets.zip": assets, "Hosting/Host.zip": plain}
+
+    store.enqueue(item("h1", 100), "new", 1000)
+    msg = run_one(cfg, store, fetcher, scanner, 1001)
+    assert "baseline" in msg and "no change" in msg and "1 code files and 2 zips" in msg
+    # The zips come with the code; the one past ARCHIVE_MB does not.
+    assert fetcher.downloads[-1] == ("h1", ["1.6/Assemblies/Foo.dll", "Assets.zip", "Hosting/Host.zip"])
+    assert scanner.seen[-1] == ["1.6/Assemblies/Foo.dll", "About/About.xml", "Hosting/Host.zip/Server/Server.dll"]
+    v = store.db.execute("SELECT meta, files FROM versions WHERE hcontent = 'h1'").fetchone()
+    meta = json.loads(v["meta"])
+    assert meta["code"] == 1 and meta["zips"] == 2 and meta["capped"] == ["Big.zip"]
+    assert meta["archives"]["Assets.zip"] == {"entries": 2, "written": 0, "bytes": 0, "capped": []}
+    assert set(json.loads(v["files"])) == {"1.6/Assemblies/Foo.dll", "Assets.zip", "Hosting/Host.zip"}
+
+    # Art only: neither the code nor a zip changed, so nothing is fetched.
+    store.enqueue(item("h2", 200), "update", 2000)
+    assert "code unchanged since h1" in run_one(cfg, store, fetcher, scanner, 2001)
+    assert [h for h, _ in fetcher.downloads] == ["h1"]
+
+    # Only the zip changed, and now it carries a Python runtime and an entry that climbs out.
+    fetcher.content["Hosting/Host.zip"] = packed
+    store.enqueue(item("h3", 300), "update", 3000)
+    msg = run_one(cfg, store, fetcher, scanner, 3001)
+    assert "vs h2" in msg and "alert" in msg
+    assert "Hosting/Host.zip/_engine/python311.dll" in scanner.seen[-1]
+    assert "Hosting/Host.zip/up.ps1" in scanner.seen[-1]
+    detail = json.loads(store.db.execute("SELECT detail FROM events WHERE kind = 'alert'").fetchone()["detail"])
+    assert detail["keys"] == ["bundled-interpreter|Python interpreter|python311.dll"]
+    flagged = [json.loads(x) for x in (cfg.data / "flagged" / "42" / "h3.jsonl").read_text().splitlines()]
+    assert {(f["Class"], f["File"]) for f in flagged} == {
+        ("bundled-interpreter", "Hosting/Host.zip/_engine/python311.dll"), ("archive", "Hosting/Host.zip/up.ps1"),
+        ("archive", "Big.zip")}  # past ARCHIVE_MB, a review key since h1
+    # The entry that climbs out is a review-tier gain.
+    kinds = [r["kind"] for r in store.db.execute("SELECT kind FROM events ORDER BY n")]
+    assert kinds == ["alert", "gain"]

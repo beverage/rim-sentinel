@@ -69,7 +69,7 @@ def test_backfill_takes_local_state_first_then_steam_for_current_versions_only(s
 def test_a_dry_run_writes_nothing_and_no_key_means_local_state_only(store):
     store.enqueue(queued("1", "a", 500), "new", 1)
     r = Recorder([json.dumps([{"workshop_id": 1, "hcontent": "a"}, {"workshop_id": 2, "hcontent": "b"}]).encode()])
-    found, source, left = remote.backfill_sizes(store, r, None, write=False)
+    found, _, left = remote.backfill_sizes(store, r, None, write=False)
     assert found == {("1", "a"): 500} and left == [("2", "b")]
     assert [c[0] for c in r.calls] == ["GET"]
 

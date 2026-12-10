@@ -20,13 +20,14 @@ from pathlib import PurePosixPath
 # The rule set keys come from (key_of here and the scanner's classes); change this when either
 # changes. A profile records the rule set it was made under, and one without a record was made
 # under FIRST_RULES.
-RULES = "2026-12-10b"
+RULES = "2026-12-10c"
 FIRST_RULES = "2026-12-09"
 # Review-tier key classes and the rule set that introduced them. A profile made before a class
 # existed could not hold its keys, so they are not counted as gained against it. Alert classes
 # need no entry: an alert counts on first sight anyway, so one is reported against any profile
 # that lacks it, and so is a key whose tier rose to alert (process calls, from 2026-12-09c).
-SINCE = {"network-upload": "2026-12-09b", "file-upload": "2026-12-09b"}
+# `archive` was note-only, for archives never opened, before 2026-12-10c.
+SINCE = {"network-upload": "2026-12-09b", "file-upload": "2026-12-09b", "archive": "2026-12-10c"}
 RANK = {"note": 0, "review": 1, "alert": 2}
 FILE_CLASSES = {"disguised-binary", "native-binary", "script-file", "archive", "backup-binary", "bundled-interpreter"}
 SUFFIX = re.compile(r" \((?:shell command in the same method|referenced, no call found)\)$")

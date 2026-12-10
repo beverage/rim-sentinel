@@ -22,15 +22,33 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    file list (path, size, SHA-1) with an anonymous Steam login, without the content.
 3. **Read About.xml**, when it differs from the last version's: packageId, name, author,
    supported game versions, dependencies.
-4. **Fetch the code only.** Images, sound, fonts, text, source files, archives and build folders
-   (`.git`, `obj`, `.vs`, `.idea`, `node_modules`) are skipped. If every remaining file matches
-   the last version's by SHA-1, nothing is downloaded and the last result carries over; an
-   update that only changes art costs one login and no download. Otherwise the code files are
-   fetched, assemblies first, up to 400 MB.
-5. **Scan.** `scanner/` (mod-scan) reads every assembly's type and member references, P/Invoke
+4. **Fetch the code only.** Images, sound, fonts, text, source files, archives other than zips
+   and build folders (`.git`, `obj`, `.vs`, `.idea`, `node_modules`) are skipped. If every
+   remaining file matches the last version's by SHA-1, nothing is downloaded and the last result
+   carries over; an update that only changes art costs one login and no download, except in a
+   1.7 mod whose art is baked into `Assets.zip`, where a new texture is a new zip and so a new
+   download of the code and the zip. Otherwise the code files are fetched, assemblies first, up
+   to 400 MB, and then the zips, each up to 64 MB, in what is left. A zip left out by either
+   limit is a review-tier `archive` finding.
+5. **Open the zips.** Each zip is moved out of the mod, and its entries that would have been
+   fetched had they sat loose are written in its place, a folder named after it
+   (`Hosting/Host.zip/_engine/python311.dll`), so the scan reads them as the mod's own files. The
+   `.dds.split` pieces, `bake.manifest` and `textures.info` that 1.7's uploader packs into
+   `Assets.zip` are skipped too, so a 1.7 mod's `Assets.zip` costs its download and nothing more.
+   Zips inside zips are opened three deep. Nothing is run and nothing is written outside the
+   zip's folder; a name the zip repeats goes to a numbered folder beside it under the same name
+   (`Host.zip.~0/1/_engine/python311.dll`). Entries are copied whole while the version has bytes
+   left of its 400 MB; one whose header claims more than is left keeps only its first 4 KB, so
+   the scan still sees its name and what kind of file it is. Places where code could sit unread
+   are `archive` findings: an alert for an encrypted entry, an entry compressed with a method
+   Python cannot read (zstd before Python 3.14), a zip nested deeper and more than 20,000 entries
+   to write, since honest mods have no reason for any of them; for review, an entry past the 400
+   MB, a damaged entry (kept as far as it read), an entry whose path climbs out of the zip and a
+   file that is not a readable zip.
+6. **Scan.** `scanner/` (mod-scan) reads every assembly's type and member references, P/Invoke
    imports, string literals and resources with System.Reflection.Metadata, and decodes every
    method body. Nothing is loaded or run.
-6. **Compare.** Findings become coarse keys such as `network|System.Net.Http.HttpClient`,
+7. **Compare.** Findings become coarse keys such as `network|System.Net.Http.HttpClient`,
    `native|P/Invoke kernel32` or `url|example.com`, so an ordinary update reads as no change.
    Because network keys are by type, calls that send data out (a request body, an upload, a
    socket send, a mail) also get `network-upload|<type>`, and a method that both reads local
@@ -49,24 +67,26 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
      or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
-     loading assemblies from bytes, registry, and the rest of the 27 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 28 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
    An item seen for the first time is a baseline: only its alerts count. A version that ships a
    Python interpreter is also compared with upstream, and raises a **bundle** alert for files
    that differ from upstream or that no upstream archive put there, when the item's last check
    did not already report them (see [Checking a bundled Python](#checking-a-bundled-python)).
-7. **Report.** Alerts are written to `alerts/` and handed to `ALERT_CMD` when one is set. Each
+8. **Report.** Alerts are written to `alerts/` and handed to `ALERT_CMD` when one is set. Each
    run rewrites the day's digest in `reports/`.
-8. **Store.** Each finished version is sent to a `mods` schema in Supabase when one is set up
+9. **Store.** Each finished version is sent to a `mods` schema in Supabase when one is set up
    (below). Alerts and events are never sent; they stay on the machine that found them.
 
 Every run starts by scanning a canary mod (`scanner/canary/`): a dll that references every
 flagged API and string and calls none of them, laid out with a gated folder, a disguised binary,
-a fake ELF, a fake Python binary, a stand-in PowerShell SDK and a PowerShell script. Its calls
-into script hosts go to empty stand-in types (`scanner/canary/stubs/`), one per engine. The run
-stops with an alert unless the canary trips all 27 alert and review classes, finds each script
-host by call, by type reference and in the stand-in SDK, and reports the PowerShell cmdlet, the
+a fake ELF, a fake Python binary, a stand-in PowerShell SDK, a PowerShell script and a zip
+holding a fake Python runtime and an entry whose path climbs out. The self-test opens the zip as
+a version's are, in a copy. Its calls into script hosts go to empty stand-in types
+(`scanner/canary/stubs/`), one per engine. The run stops with an alert unless the canary trips
+all 28 alert and review classes, finds each script host by call, by type reference and in the
+stand-in SDK, finds the Python runtime inside the zip, and reports the PowerShell cmdlet, the
 host named in a string and the Visual Basic process call.
 
 ## Why updates are compared, not judged alone
@@ -156,7 +176,8 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | none | the project holding the `mods` schema |
 | `SUPABASE_ENV` | none | another KEY=VALUE file to read those two from |
 | `LOGIN_GAP_S` | 10 | seconds between DepotDownloader logins |
-| `CAP_MB` | 400 | most code bytes fetched per version |
+| `CAP_MB` | 400 | most code bytes fetched per version, zips and what is taken out of them included |
+| `ARCHIVE_MB` | 64 | largest zip fetched and opened; 0 skips zips as before |
 | `BUNDLE_MIN` | 15 | most minutes one bundle check spends fetching from upstream; 0 turns the check off in runs |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
 
@@ -286,7 +307,17 @@ itself; it listens on loopback only and answers only requests addressed to local
 
 
 - Files skipped by extension are never read. A payload hidden in a `.png` is found only through
-  the loader that reads it, which the scan flags in the assembly that holds it.
+  the loader that reads it, which the scan flags in the assembly that holds it. The same holds
+  inside a zip, and for a zip past `ARCHIVE_MB` or the version's cap, which is a review finding
+  and not opened. 7z, rar and tar archives are not opened at all, so opening zips widens what
+  the scan reads without closing that door.
+- Code inside a zip is reported like code beside it, by file name, so a mod that moves its
+  interpreter into a zip, or out of one, reads as no change. The first version scanned under
+  these rules that carries code in a zip reports what the zip held as gained, all at once: for a
+  mod whose zips hold a Python runtime and a full .NET runtime, that was 5 alert keys and some
+  270 review keys, most of them from Microsoft's own runtime files. A bundled Python found only
+  inside a zip is not compared with upstream, and the bundle check does not run for it: the
+  check reads the version's file list, which shows the zip and not what is in it.
 - Scripts a mod ships (`.py`, `.js`, `.ps1` and the rest) are recorded by file name, not read. A
   script changed under the same name reads as no change, which is why shipping an interpreter
   is an alert. A bundled Python is the exception: its files are compared with upstream on every

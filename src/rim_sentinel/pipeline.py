@@ -3,7 +3,8 @@
 A version is compared with the item's last finished version: from local state, or, when that has
 none (a reboot clears /dev/shm), from the mods schema in Supabase. Code files are compared by a
 digest of their paths and SHA-1s, so a version that changed no code file downloads nothing but
-its About.xml, and that only when the About.xml itself changed.
+its About.xml, and that only when the About.xml itself changed. Zip archives count as code here:
+they are downloaded with it, and their entries are scanned in their place (archives.py).
 
 A scanned version that ships a Python interpreter also has its bundled Python compared with
 PyPI and python-build-standalone (bundle.py). That runs on every such version, not only the one
@@ -22,7 +23,7 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import bundle, profile
+from . import archives, bundle, profile
 from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
@@ -126,12 +127,15 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
             status = store.fail(item_id, h, f"manifest: {e}", now)
             return f"{item_id} {h} manifest failed ({status}): {e}"
 
-        sel = select(files, cfg.cap_bytes)
-        code = {f.path: f.sha1 for f in sel.code}
+        sel = select(files, cfg.cap_bytes, cfg.archive_bytes)
+        zips = {f.path: f.sha1 for f in sel.archives}
+        code = {**{f.path: f.sha1 for f in sel.code}, **zips}
         digest = code_digest(code)
         about_file = about_xml.find(files)
+        code_bytes = sum(f.size for f in sel.code)
         meta = {
-            "files": len(files), "code": len(code), "code_bytes": sum(f.size for f in sel.code),
+            "files": len(files), "code": len(sel.code), "code_bytes": code_bytes,
+            "zips": len(zips), "zip_bytes": sum(f.size for f in sel.archives),
             "inert": len(sel.inert), "inert_bytes": sum(f.size for f in sel.inert),
             "capped": [f.path for f in sel.capped][:50], "code_digest": digest,
             "about_sha1": about_file.sha1 if about_file else None,
@@ -171,12 +175,17 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
             store.finish(item_id, h, "carried", prev["profile"], code, meta, now)
             return f"{item_id} {h} [{pid}] code unchanged since {against} ({len(files)} files)"
 
-        findings = []
+        findings = archives.left_out(sel.capped)
+        if zips:
+            # Entries laid out count against what the code left of the version's cap.
+            found, meta["archives"] = archives.lay_out(dest, zips, max(0, cfg.cap_bytes - code_bytes),
+                                                       work / "zips")
+            findings += found
         if code:
             if not has_about(dest):
                 write_stub_about(dest, title)
             try:
-                findings = scanner.scan(dest, work / "out")
+                findings = scanner.scan(dest, work / "out") + findings
             except ScanError as e:
                 status = store.fail(item_id, h, f"scan: {e}", now)
                 return f"{item_id} {h} scan failed ({status}): {e}"
@@ -204,8 +213,13 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
 
         tag = "baseline" if d["baseline"] else f"vs {against}"
         what = ", ".join(f"{k} {len(v) or ''}".strip() for k, v in evs) or "no change"
-        line = f"{item_id} {h} [{pid}] scanned {len(code)} code files, {len(findings)} findings ({tag}): {what}"
-        if cfg.bundle_min <= 0 or not any(k.startswith(PYTHON_KEY) for k in cur["keys"]):
+        packed = f" and {len(zips)} zips" if zips else ""
+        line = f"{item_id} {h} [{pid}] scanned {len(sel.code)} code files{packed}, {len(findings)} findings ({tag}): {what}"
+        # The bundle check reads the version's file list, which shows a zip but not what is in it.
+        inside = tuple(p + "/" for p in zips)
+        loose = [f for f in findings if (profile.key_of(f) or "").startswith(PYTHON_KEY)
+                 and not (f.get("File") or "").replace("\\", "/").startswith(inside)]
+        if cfg.bundle_min <= 0 or not loose:
             return line
         # The check reads only .pyc headers from the download; it runs after the folder is gone.
         heads = read_heads(dest, [p for p in code if p.lower().endswith(".pyc")])

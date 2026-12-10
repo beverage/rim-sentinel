@@ -19,7 +19,9 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-for f in build/mod-scan/mod-scan.dll build/depotdownloader/DepotDownloader.dll build/canary-mod/About/About.xml; do
+# The canary's zip came with the zip check: a canary built before it fails every run's self-test.
+for f in build/mod-scan/mod-scan.dll build/depotdownloader/DepotDownloader.dll build/canary-mod/About/About.xml \
+    build/canary-mod/engine/packed.zip; do
   [ -f "$f" ] || { echo "missing $f: run deploy/build.sh first" >&2; exit 2; }
 done
 

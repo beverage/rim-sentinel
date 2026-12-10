@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build everything rim-sentinel runs into build/: the scanner, the canary mod it tests itself
-# on, and DepotDownloader. Needs the .NET 9 SDK; tested on macOS. The canary targets net472
-# through Microsoft's reference-assembly packages, which the SDK restores.
+# on, and DepotDownloader. Needs the .NET 9 SDK, and python3 for the canary's zip; tested on
+# macOS. The canary targets net472 through Microsoft's reference-assembly packages, which the SDK
+# restores.
 #
 #   deploy/build.sh [path/to/DepotDownloader-framework.zip]
 #

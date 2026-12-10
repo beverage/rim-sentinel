@@ -42,6 +42,19 @@ def test_extensionless_and_unknown_files_count_as_code():
     assert {x.path for x in sel.code} == {"lib/helper", "x.weird", ".hidden"}
 
 
+def test_zips_are_fetched_after_the_code_up_to_their_own_limit():
+    files = [ManifestFile("Assemblies/A.dll", 100, "a"), ManifestFile("Assets.zip", 300, "b"),
+             ManifestFile("Host.zip", 900, "c"), ManifestFile("tools/x.ps1", 50, "d"),
+             ManifestFile("Pack.7z", 10, "e"), ManifestFile("obj/Old.zip", 10, "f"), ManifestFile("Tiny.zip", 10, "g")]
+    sel = select(files, cap_bytes=500, archive_bytes=800)
+    assert [x.path for x in sel.code] == ["Assemblies/A.dll", "tools/x.ps1"]
+    assert [x.path for x in sel.archives] == ["Tiny.zip", "Assets.zip"]
+    assert [x.path for x in sel.capped] == ["Host.zip"]                 # past archive_bytes
+    assert {x.path for x in sel.inert} == {"Pack.7z", "obj/Old.zip"}
+    # What the code leaves of the cap bounds the zips too.
+    assert [x.path for x in select(files, cap_bytes=200, archive_bytes=800).archives] == ["Tiny.zip"]
+
+
 def test_folders_the_scanner_skips_and_archives_are_not_fetched():
     sel = select([ManifestFile(".git/objects/ab/cdef", 10, "a"), ManifestFile("Source/obj/x.dll", 10, "b"),
                   ManifestFile("Textures.zip", 10, "c"), ManifestFile("Obj/y.dll", 10, "d"),

@@ -2,11 +2,12 @@
 
 DepotDownloader logs in anonymously, as steamcmd does for RimWorld's Workshop. One call lists a
 version's files with a SHA-1 and size each (-manifest-only, no content). A second fetches only
-the files picked here (-filelist). Images, sound, fonts, text and archives are skipped: the
-scanner reads nothing in them but their first four bytes, and nothing loads them as code without
-a loader in an assembly, which the scan sees. Folders the scanner itself skips (.git, obj, .vs,
-.idea, node_modules) are not fetched either. A version whose code files all match the last version's by
-SHA-1 is not downloaded at all.
+the files picked here (-filelist). Images, sound, fonts, text and archives other than zips are
+skipped: the scanner reads nothing in them but their first four bytes, and nothing loads them as
+code without a loader in an assembly, which the scan sees. Folders the scanner itself skips
+(.git, obj, .vs, .idea, node_modules) are not fetched either. Zips are fetched, up to a size, so
+their entries can be scanned (archives.py). A version whose code files and zips all match the
+last version's by SHA-1 is not downloaded at all.
 
 Each DepotDownloader call is one anonymous Steam login, and Steam limits logins per address, so
 calls are spaced (login_gap seconds apart) and a refused login stops the run instead of burning
@@ -42,6 +43,7 @@ INERT = {
 # mod-scan's own SkipDirs, matched the same way (exact, case-sensitive).
 SKIP_DIRS = {".git", "obj", ".vs", ".idea", "node_modules"}
 ASSEMBLY = {".dll", ".exe"}
+ARCHIVE = {".zip"}  # opened and scanned inside (archives.py); in INERT too, for when that is off
 NATIVE = {".so", ".dylib", ""}
 
 
@@ -67,6 +69,7 @@ class ManifestFile:
 @dataclass
 class Selection:
     code: list = field(default_factory=list)      # fetched and scanned
+    archives: list = field(default_factory=list)  # zips fetched, their entries scanned
     inert: list = field(default_factory=list)     # skipped by extension
     capped: list = field(default_factory=list)    # code-like, skipped by the size cap
 
@@ -108,13 +111,21 @@ def skipped_dir(path):
 
 def rank(f):
     e = ext_of(f.path)
-    return (0 if e in ASSEMBLY else 1 if e in NATIVE else 2, f.size, f.path)
+    return (0 if e in ASSEMBLY else 1 if e in NATIVE else 3 if e in ARCHIVE else 2, f.size, f.path)
 
 
-def select(files, cap_bytes):
+def select(files, cap_bytes, archive_bytes=0):
+    """Split a version's files. Code first, smallest first within a kind, until cap_bytes; then
+    zips of at most archive_bytes each in what is left. archive_bytes 0 skips zips as inert."""
     sel, used = Selection(), 0
     for f in sorted(files, key=rank):
-        if ext_of(f.path) in INERT or skipped_dir(f.path):
+        if archive_bytes and ext_of(f.path) in ARCHIVE and not skipped_dir(f.path):
+            if f.size <= archive_bytes and used + f.size <= cap_bytes:
+                sel.archives.append(f)
+                used += f.size
+            else:
+                sel.capped.append(f)
+        elif ext_of(f.path) in INERT or skipped_dir(f.path):
             sel.inert.append(f)
         elif used + f.size <= cap_bytes:
             sel.code.append(f)
