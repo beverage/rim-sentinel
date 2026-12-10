@@ -85,30 +85,38 @@ def query(key, query_type, cursor, per_page=100, get=http_get):
     return items, resp.get("next_cursor"), resp.get("total")
 
 
-def recent(key, since, margin=3600, max_pages=60, get=http_get):
+def recent(key, since, margin=3600, max_pages=60, get=http_get, info=None):
     """Items published or updated at or after since - margin, one record per item (its newest).
 
-    Returns the items and the number of pages read from both listings."""
+    Returns the items and the number of pages read from both listings. With `info`, a dict, also
+    sets info["reached"]: the earliest time both listings were read back to. That is the floor,
+    unless max_pages ran out first (downtime longer than the pages hold), when it is the oldest
+    time on the last page read."""
     floor = since - margin
-    out, pages = {}, 0
+    out, pages, reached = {}, 0, floor
     for query_type, field in ((BY_LAST_UPDATE, "time_updated"), (BY_PUBLICATION, "time_created")):
-        cursor, read = "*", 0
+        cursor, read, short = "*", 0, True
+        items = []
         while read < max_pages:
             items, nxt, _ = query(key, query_type, cursor, get=get)
             read += 1
             if not items:
+                short = False
                 break
             for it in items:
                 if it[field] >= floor:
                     old = out.get(it["id"])
                     if old is None or it["time_updated"] >= old["time_updated"]:
                         out[it["id"]] = it
-            if all(it[field] < floor for it in items):
-                break
-            if not nxt or nxt == cursor:
+            if all(it[field] < floor for it in items) or not nxt or nxt == cursor:
+                short = False
                 break
             cursor = nxt
+        if short and items:
+            reached = max(reached, min(it[field] for it in items))
         pages += read
+    if info is not None:
+        info["reached"] = reached
     return list(out.values()), pages
 
 

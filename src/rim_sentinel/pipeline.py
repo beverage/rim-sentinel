@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import archives, bundle, profile, repost
+from . import archives, bundle, events, profile, repost
 from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
@@ -226,18 +226,16 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
             meta["previous"] = prev["hcontent"]
         store.finish(item_id, h, "scanned", cur, code, meta, now)
 
-        if evs:
-            keep = [f for f in findings if f.get("Tier") in ("alert", "review") or f.get("Class") == "url"]
-            out = cfg.data / "flagged" / item_id
-            out.mkdir(parents=True, exist_ok=True)
-            (out / f"{h}.jsonl").write_text("".join(json.dumps(f) + "\n" for f in keep), encoding="utf-8")
         for kind, keys in evs:
-            detail = {"keys": keys, "samples": profile.samples(findings, keys) if kind != "new-assembly" else {},
+            capability = kind in ("alert", "gain", "new-host")
+            detail = {"keys": keys, "samples": profile.samples(findings, keys) if capability else {},
                       "title": title, "subs": row["subs"], "previous": prev["hcontent"] if prev else None,
                       "time_updated": row["time_updated"]}
-            store.event(now, item_id, h, kind, detail)
+            proof = events.evidence(findings, keys, cur["keys"]) if capability else []
+            store.event(now, item_id, h, kind, detail, rules=profile.RULES,
+                        summary=events.summary(kind, keys, detail["previous"], detail), evidence=proof)
             if kind == "alert":
-                raise_alert(cfg, item_id, h, detail, now)
+                raise_alert(cfg, item_id, h, detail, now, evidence=proof)
 
         tag = "baseline" if d["baseline"] else f"vs {against}"
         what = ", ".join(f"{k} {len(v) or ''}".strip() for k, v in evs) or "no change"
@@ -322,7 +320,8 @@ def keep_for_retry(cfg, store, row, files, read, tries, now, info, versions=None
         pending.unlink(missing_ok=True)
         detail = {"title": row["title"], "subs": row["subs"], "time_updated": row["time_updated"], "previous": None,
                   "samples": {}, **info, "kind": "bundle-unchecked", "keys": info["unchecked"]}
-        store.event(now, item_id, h, "bundle-unchecked", detail)
+        store.event(now, item_id, h, "bundle-unchecked", detail, rules=profile.RULES,
+                    summary=events.summary("bundle-unchecked", detail["keys"], None, detail), evidence=[])
         return f"; given up after {tries + 1} tries"
     pending.parent.mkdir(parents=True, exist_ok=True)
     keep = {k: row[k] for k in ("id", "hcontent", "title", "subs", "time_updated")}
@@ -393,7 +392,8 @@ def _check_bundle(cfg, store, row, files, headers, now, until, tries, read, vers
     if new:
         detail = {**info, "kind": "bundle", "count": len(new),
                   "keys": [f"{what}: {p}" for p, (what, _) in sorted(new.items())][:50]}
-        store.event(now, item_id, h, "bundle", detail)
+        store.event(now, item_id, h, "bundle", detail, rules=profile.RULES,
+                    summary=events.summary("bundle", detail["keys"], None, detail), evidence=[])
         raise_alert(cfg, item_id, h, detail, now)
     write_json(last_path, {"base": h, "problems": found} if complete else {"base": base, "problems": {**seen, **found}})
 
@@ -433,8 +433,9 @@ def retry_bundles(cfg, store, until):
     return out
 
 
-def raise_alert(cfg, item_id, h, detail, now):
-    """Write the alert where a person reads it, then hand it to ALERT_CMD if one is set."""
+def raise_alert(cfg, item_id, h, detail, now, evidence=None):
+    """Write the alert where a person reads it, then hand it to ALERT_CMD if one is set.
+    `evidence` (events.evidence) lists every hit behind the alert's keys."""
     folder = cfg.data / "alerts"
     folder.mkdir(parents=True, exist_ok=True)
     # A bundle alert can follow the version's own alert within the second, so it is named apart.
@@ -446,7 +447,7 @@ def raise_alert(cfg, item_id, h, detail, now):
     elif detail.get("kind") == "bundle":
         text = bundle_alert_text(item_id, h, detail)
     else:
-        text = alert_text(cfg, item_id, h, detail)
+        text = alert_text(cfg, item_id, h, detail, evidence)
     path.write_text(text, encoding="utf-8")
     if cfg.alert_cmd:
         try:
@@ -457,7 +458,7 @@ def raise_alert(cfg, item_id, h, detail, now):
     return path
 
 
-def alert_text(cfg, item_id, h, detail):
+def alert_text(cfg, item_id, h, detail, evidence=None):
     lines = [
         f"# rim-sentinel alert: {detail['title']}",
         "",
@@ -468,15 +469,20 @@ def alert_text(cfg, item_id, h, detail):
         "## Alert-tier capabilities this version gained",
         "",
     ]
+    hits = {}
+    for e in evidence or []:
+        line = (e["what"] or "") + (f" @ {e['location']}" if e["location"] else "")
+        line += (f" | {e['context'][:160]}" if e["context"] else "") + f" ({e['file']})"
+        hits.setdefault(e["key"], []).append(line)
     for k in detail["keys"]:
         lines.append(f"- `{k}`")
-        for s in detail["samples"].get(k, []):
+        for s in hits.get(k) or detail["samples"].get(k, []):
             lines.append(f"  - {s}")
     if cfg.bundle_min > 0 and any(k.startswith(PYTHON_KEY) for k in detail["keys"]):
         lines += ["", ("The bundled Python is compared with PyPI, python-build-standalone and python.org next. A second alert "
                   "follows for files that differ from upstream or that no upstream archive put there; run.log "
                   "has the result, with what could not be compared.")]
-    lines += ["", "Raw findings: " + str(cfg.data / "flagged" / item_id / f"{h}.jsonl"), ""]
+    lines.append("")
     return "\n".join(lines)
 
 
