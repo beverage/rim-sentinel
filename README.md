@@ -92,6 +92,15 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
      mods bundle (Harmony, MonoMod, Mono.Cecil, Newtonsoft, Unity and the like) and any namespace
      three or more other creators ship are left out. The match reads the items rim-sentinel has
      scanned, from local state and Supabase, so a repost of a mod it never saw goes unnoticed.
+   - **creator-files** when such a first version would report a key, and every file behind
+     that key has the same SHA-1 as a file in an older item by the same Steam account: an
+     author splitting a mod in two, or uploading it again. A review key moves here from the
+     **gain**; an alert key stays an alert and its alert names the older item too. Each key
+     names the item that holds its files. The creator's items rim-sentinel has scanned are
+     read from local state; the rest are listed through Steam's `GetUserFiles` and read from
+     their current manifests, one login each, at most `SIBLING_MAX` items per version, the
+     titles most like the new item's first. A manifest read this way is kept under
+     `siblings/`, so a second new item by the same author costs no login for it.
 
    An item seen for the first time is a baseline: only its alerts count, unless Steam published
    the item at most 7 days before the version's upload. Then its review-tier keys raise a
@@ -320,13 +329,14 @@ rim-sentinel status
 
 All data lives in one folder: `RIM_SENTINEL_DATA`, else `~/.local/share/rim-sentinel`. It
 holds `state.sqlite`, `run.log`, `reports/`, `alerts/`, `bundles/` and `upstream/` (bundle checks
-and the upstream file hashes they read) and a work folder per version, deleted after each scan.
-Each event in `state.sqlite` keeps its own evidence (see [The sentinel schema](#the-sentinel-schema));
-a `flagged/` folder from an older rim-sentinel is read once, when the events it belongs to are
-sent, and can be deleted after. A folder in memory, such as one under `/dev/shm` on Linux, spares
-an SD card, but a reboot clears it: with Supabase set up, each item is then compared with its last
-version there and the watch resumes from the last run recorded there, and without Supabase every
-item starts over as first seen.
+and the upstream file hashes they read), `siblings/` (manifests of creators' older items) and a
+work folder per version, deleted after each scan. Each event in `state.sqlite` keeps its own
+evidence (see [The sentinel schema](#the-sentinel-schema)); a `flagged/` folder from an older
+rim-sentinel is read once, when the events it belongs to are sent, and can be deleted after. A
+folder in memory, such as one under `/dev/shm` on Linux, spares an SD card, but a reboot clears
+it: with Supabase set up, each item is then compared with its last version there and the watch
+resumes from the last run recorded there, and without Supabase every item starts over as first
+seen.
 
 Settings come from the environment, then `~/.config/rim-sentinel/env` (or the file
 `RIM_SENTINEL_ENV` names):
@@ -340,6 +350,7 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `LOGIN_GAP_S` | 10 | seconds between DepotDownloader logins |
 | `CAP_MB` | 400 | most code bytes fetched per version, zips and what is taken out of them included |
 | `ARCHIVE_MB` | 64 | largest zip fetched and opened; 0 skips zips as before |
+| `SIBLING_MAX` | 3 | most manifests of a creator's other items read to explain a new item's keys; 0 reads only local state |
 | `BUNDLE_MIN` | 15 | most minutes one bundle check spends fetching from upstream; 0 turns the check off in runs |
 | `YIELD_TO` | none | systemd user units, separated by spaces; a scheduled run due while one runs is skipped |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
@@ -545,6 +556,12 @@ holds. `--port` and `--backlog` (versions loaded at start, default 500) change t
 
 ## Limits
 
+- The creator-files match trusts the account. An attacker who holds an author's account and
+  updates an older item before publishing a new one with the same files gets the new item's keys
+  reported as the creator's own; the older item's update raises its own events only if
+  rim-sentinel watched it. Files inside a zip are never matched, since a manifest lists the zip
+  and not what it holds, and the live feed, which rebuilds events from Supabase, shows these keys
+  as a gain: Supabase keeps no per-file hashes.
 - Files skipped by extension are never read. A payload hidden in a `.png` is found only through
   the loader that reads it, which the scan flags in the assembly that holds it. The same holds
   inside a zip, and for a zip past `ARCHIVE_MB` or the version's cap, which is a review finding

@@ -81,3 +81,18 @@ def test_details_asks_by_id_in_chunks_and_drops_what_steam_does_not_return():
     got = steam.details("k", ["5", "6", "7", 5], get=get, chunk=2)
     assert asked == [["5", "6"], ["7"]]
     assert sorted(got) == ["5", "6"] and got["5"]["file_size"] == 1000 and got["6"]["hcontent"] == "h6-50"
+
+
+def test_user_files_pages_through_the_account_and_keeps_scannable_items():
+    asked = []
+
+    def fake(url):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        page = int(q["page"][0])
+        asked.append((q["steamid"][0], page))
+        rows = {1: [raw(1, 10), raw(2, 20, file_type=2)], 2: [raw(3, 30)]}[page]
+        return {"response": {"publishedfiledetails": rows, "total": 3}}
+
+    items = steam.user_files("k", "7656", get=fake, per_page=2)
+    assert sorted(i["id"] for i in items) == ["1", "3"]       # 2 is a collection
+    assert asked == [("7656", 1), ("7656", 2)]                 # a short page ends the listing

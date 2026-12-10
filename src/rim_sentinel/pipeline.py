@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import archives, bundle, events, profile, repost
+from . import archives, bundle, events, profile, repost, sibling, steam
 from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
@@ -104,6 +104,74 @@ def find_reposts(cfg, store, remote, row, package_id, namespaces):
     me = {"id": row["id"], "creator": row["creator"], "created": row["created"], "package_id": package_id,
           "ns": mine}
     return repost.matches(me, repost.merge(rows))
+
+
+def sibling_files(cfg, fetcher, hcontent, work):
+    """{path: sha1} of another item's version, from its manifest, kept under siblings/ so a creator
+    who uploads several new items costs one login per older item."""
+    cache = cfg.data / "siblings" / f"{hcontent}.json"
+    try:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    d = work / "sibling" / hcontent
+    d.mkdir(parents=True, exist_ok=True)
+    out = {f.path: f.sha1 for f in parse_manifest(fetcher.manifest(hcontent, d))}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    write_json(cache, out)
+    return out
+
+
+def find_creator_files(cfg, store, fetcher, row, files, findings, keys, work, until=None):
+    """Which of `keys` a fresh item's first version carries only in files its own creator already
+    ships in an older item (sibling.py). Returns ({key: [item labels]}, [{"id", "title", "files"}]
+    for each older item holding a file behind one of those keys, with how many of the version's files
+    it holds, [notes for the log]). Items rim-sentinel has scanned cost
+    nothing; others cost one manifest each, at most cfg.sibling_max, most alike by title first,
+    and none once the run's budget (`until`) is spent."""
+    mine = {f.path: f.sha1 for f in files}
+    need = sibling.wanted(keys, findings, mine)
+    notes = []
+    if not need or not row["creator"]:
+        return {}, [], notes
+    me = {"id": row["id"], "creator": row["creator"], "created": row["created"], "title": row["title"]}
+    local = {r["id"]: r for r in store.by_creator(row["creator"])}
+    items = {i: {"id": i, "title": r["title"], "created": r["created"], "subs": r["subs"], "creator": r["creator"],
+                 "hcontent": r["hcontent"]} for i, r in local.items()}
+    if cfg.api_key and cfg.sibling_max > 0:
+        try:
+            for it in steam.user_files(cfg.api_key, row["creator"]):
+                items[it["id"]] = {"id": it["id"], "title": it["title"], "created": it["time_created"] or None,
+                                   "subs": it["subs"], "creator": it["creator"], "hcontent": it["hcontent"]}
+        except steam.SteamError as e:
+            notes.append(f"creator's items not listed: {e}")
+    order = sibling.older_siblings(me, list(items.values()))
+    theirs, meta = {}, {}
+    for it in order:  # first what local state holds, whatever version of the item it holds
+        if it["id"] in local:
+            lab = sibling.label(it)
+            theirs[lab] = set(json.loads(local[it["id"]]["files"] or "{}").values())
+            meta[lab] = it
+    fetched = 0
+    for it in order:  # then current manifests from Steam, while anything is unexplained
+        if set(need) <= set(sibling.explain(need, theirs)):
+            break
+        if it["id"] in local and local[it["id"]]["hcontent"] == it["hcontent"]:
+            continue
+        if fetched >= cfg.sibling_max or (until and time.time() >= until):
+            break
+        fetched += 1
+        lab = sibling.label(it)
+        try:
+            theirs[lab] = theirs.get(lab, set()) | set(sibling_files(cfg, fetcher, it["hcontent"], work).values())
+            meta[lab] = it
+        except FetchError as e:
+            notes.append(f"{it['id']} {it['hcontent']} manifest not read: {e}")
+    explained = sibling.explain(need, theirs)
+    holders = {lab for labs in explained.values() for lab in labs}
+    shared = [{"id": meta[lab]["id"], "title": meta[lab]["title"], "files": sibling.matched_files(mine, theirs[lab])}
+              for lab in sorted(holders)]
+    return explained, shared, notes
 
 
 def find_previous(cfg, store, remote, item_id, h, time_updated):
@@ -215,6 +283,17 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
         new_item = prev is None and profile.fresh(row["created"], row["time_updated"])
         d = profile.diff(prev["profile"] if prev else None, cur, new_item)
         evs = profile.events(d)
+        creator = {}
+        if new_item and (d["alert"] or d["review"]):
+            explained, siblings, notes = find_creator_files(cfg, store, fetcher, row, files, findings,
+                                                            d["alert"] + d["review"], work, until)
+            for n in notes:
+                log(cfg, f"{item_id} {h} creator-files check: {n}")
+            if explained:
+                creator = explained
+                evs = profile.events(dict(d, review=[k for k in d["review"] if k not in explained]))
+                evs.append(("creator-files", sorted(explained)))
+                meta["creator_files"] = {"keys": explained, "items": siblings}
         if new_item:
             shared = find_reposts(cfg, store, remote, row, meta["about"].get("package_id"), cur["ns"])
             if shared:
@@ -227,10 +306,14 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
         store.finish(item_id, h, "scanned", cur, code, meta, now)
 
         for kind, keys in evs:
-            capability = kind in ("alert", "gain", "new-host")
+            capability = kind in ("alert", "gain", "new-host", "creator-files")
             detail = {"keys": keys, "samples": profile.samples(findings, keys) if capability else {},
                       "title": title, "subs": row["subs"], "previous": prev["hcontent"] if prev else None,
                       "time_updated": row["time_updated"]}
+            if kind in ("alert", "creator-files") and any(k in creator for k in keys):
+                detail["creator_files"] = {k: creator[k] for k in keys if k in creator}
+            if kind == "creator-files":
+                detail["items"] = meta["creator_files"]["items"]
             proof = events.evidence(findings, keys, cur["keys"]) if capability else []
             store.event(now, item_id, h, kind, detail, rules=profile.RULES,
                         summary=events.summary(kind, keys, detail["previous"], detail), evidence=proof)
@@ -474,10 +557,13 @@ def alert_text(cfg, item_id, h, detail, evidence=None):
         line = (e["what"] or "") + (f" @ {e['location']}" if e["location"] else "")
         line += (f" | {e['context'][:160]}" if e["context"] else "") + f" ({e['file']})"
         hits.setdefault(e["key"], []).append(line)
+    held = detail.get("creator_files") or {}
     for k in detail["keys"]:
         lines.append(f"- `{k}`")
         for s in hits.get(k) or detail["samples"].get(k, []):
             lines.append(f"  - {s}")
+        if k in held:
+            lines.append(f"  - every file behind it is byte for byte in the creator's older item {', '.join(held[k])}")
     if cfg.bundle_min > 0 and any(k.startswith(PYTHON_KEY) for k in detail["keys"]):
         lines += ["", ("The bundled Python is compared with PyPI, python-build-standalone and python.org next. A second alert "
                   "follows for files that differ from upstream or that no upstream archive put there; run.log "

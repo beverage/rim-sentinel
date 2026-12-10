@@ -21,6 +21,7 @@ import urllib.request
 APPID = 294100
 QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
 DETAILS = "https://api.steampowered.com/IPublishedFileService/GetDetails/v1/"
+USER_FILES = "https://api.steampowered.com/IPublishedFileService/GetUserFiles/v1/"
 BY_LAST_UPDATE = 21
 BY_PUBLICATION = 1
 BY_SUBSCRIPTIONS = 9
@@ -147,3 +148,20 @@ def top(key, n, get=http_get):
             break
         cursor = nxt
     return list(out.values())[:n]
+
+
+def user_files(key, steamid, get=http_get, per_page=100, max_pages=5):
+    """The account's public RimWorld items, scannable ones only. Stops after max_pages pages (500
+    items at the default page size)."""
+    out = {}
+    for page in range(1, max_pages + 1):
+        qs = urllib.parse.urlencode({"key": key, "steamid": steamid, "appid": APPID, "page": page,
+                                     "numperpage": per_page, "return_metadata": "true"})
+        resp = get(f"{USER_FILES}?{qs}").get("response", {})
+        found = [normalize(d) for d in resp.get("publishedfiledetails", []) if d.get("result", 1) == 1]
+        for it in found:
+            if scannable(it):
+                out.setdefault(it["id"], it)
+        if len(found) < per_page:
+            break
+    return list(out.values())

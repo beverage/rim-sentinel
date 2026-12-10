@@ -48,7 +48,7 @@ class FakeScanner:
 def env(tmp_path):
     cfg = config.Config(data=tmp_path, api_key="k", dotnet="dotnet", depotdownloader=tmp_path / "dd",
                         modscan=tmp_path / "ms", known=tmp_path / "known", canary=tmp_path / "c",
-                        alert_cmd=None, cap_bytes=10**9)
+                        alert_cmd=None, cap_bytes=10**9, sibling_max=0)
     store = Store(cfg.db)
     yield cfg, store, FakeFetcher(), FakeScanner()
     store.close()
@@ -795,3 +795,102 @@ def test_a_python_in_a_zip_is_checked_against_python_org_by_its_dlls_version(env
     assert EMBED_URL in up.calls
     text = max((cfg.data / "alerts").glob("*-bundle.md")).read_text()
     assert "from no upstream archive: Hosting/Host.zip/_engine/ucrtbase.dll" in text
+
+
+def test_a_fresh_item_that_ships_its_creators_older_files_reports_them_apart_from_its_gains(env, monkeypatch):
+    # An author splits a frozen build off a mod rim-sentinel never scanned: the native files are the
+    # old item's, byte for byte; the main assembly is rebuilt and keeps its alert and its own gain.
+    cfg, store, fetcher, scanner = env
+    cfg.sibling_max = 2
+    day = 86400
+    core, wrap = ("1.6/Native/Core.dll", 9000, "a" * 40), ("1.6/Assemblies/Wrap.dll", 4000, "c" * 40)
+    main_old, main_new = ("1.6/1.1.1/Assemblies/Main.dll", 5000, "d" * 40), ("1.6/Assemblies/Main.dll", 5000, "e" * 40)
+    fetcher.versions = {
+        "m1": [("1.6/1.1.1/Native/Core.dll", 9000, "a" * 40), ("1.6/1.1.1/Assemblies/Wrap.dll", 4000, "c" * 40),
+               main_old, ("Textures/a.png", 10, "p" * 40)],
+        "f1": [core, wrap, main_new],
+        "f2": [core, wrap],
+        "x1": [core, wrap],
+        "u1": [("Assemblies/Furniture.dll", 3000, "f" * 40)],
+    }
+    asked = []
+    real = fetcher.manifest
+    fetcher.manifest = lambda h, work: (asked.append(h), real(h, work))[1]
+    native = {"Tier": "review", "Class": "native-binary", "What": "native Windows binary", "Where": None,
+              "Context": None, "File": "1.6/Native/Core.dll"}
+    pinv = {"Tier": "review", "Class": "native", "What": "P/Invoke Core!csmGetVersion", "Where": "W::V",
+            "Context": None, "File": "1.6/Assemblies/Wrap.dll"}
+    k32 = {"Tier": "review", "Class": "native", "What": "P/Invoke kernel32!LoadLibraryW", "Where": "M::L",
+           "Context": None, "File": "1.6/Assemblies/Main.dll"}
+    proc = {"Tier": "alert", "Class": "process", "What": "System.Diagnostics.Process::Start", "Where": "M::Open",
+            "Context": None, "File": "1.6/Assemblies/Main.dll"}
+    scanner.by_version = {"f1": [native, pinv, k32, proc], "f2": [native, pinv], "x1": [native, pinv]}
+    listed = []
+
+    def user_files(key, steamid):
+        listed.append(steamid)
+        main = {"id": "2", "hcontent": "m1", "title": "Crow Folk - Ashes Below", "creator": "zy",
+                "time_created": 10 * day, "time_updated": 90 * day, "subs": 38000}
+        other = {"id": "3", "hcontent": "u1", "title": "Light Furniture", "creator": "zy",
+                 "time_created": 5 * day, "time_updated": 80 * day, "subs": 60000}
+        return [main, other] if steamid == "zy" else []
+    monkeypatch.setattr(pipeline.steam, "user_files", user_files)
+
+    def mod(i, h, creator, title, created):
+        return {"id": i, "hcontent": h, "title": title, "creator": creator, "time_created": created,
+                "time_updated": created + 60, "file_size": 10, "subs": 0, "file_type": 0, "banned": False,
+                "consumer_appid": 294100}
+
+    store.enqueue(mod("9", "f1", "zy", "(1.6 Frozen)Crow Folk - Ashes Below", 100 * day), "new", 1000)
+    msg = run_one(cfg, store, fetcher, scanner, 1001)
+    assert "alert 1" in msg and "gain 1" in msg and "creator-files 2" in msg
+    # Most alike first; the rebuilt Main.dll's key keeps the search going to the cap (2).
+    assert asked == ["f1", "m1", "u1"]
+    ev = {e["kind"]: json.loads(e["detail"]) for e in store.db.execute("SELECT kind, detail FROM events")}
+    assert ev["gain"]["keys"] == ["native|P/Invoke kernel32"]
+    assert ev["creator-files"]["keys"] == ["native-binary|native Windows binary|core.dll", "native|P/Invoke core"]
+    assert ev["creator-files"]["items"] == [{"id": "2", "title": "Crow Folk - Ashes Below", "files": 2}]
+    assert ev["alert"]["keys"] == ["process|System.Diagnostics.Process"] and "creator_files" not in ev["alert"]
+    meta = json.loads(store.db.execute("SELECT meta FROM versions WHERE hcontent='f1'").fetchone()["meta"])
+    assert meta["creator_files"]["keys"]["native|P/Invoke core"] == ["Crow Folk - Ashes Below (2)"]
+    text = report.build(store, "1970-01-01")
+    assert "## Files from the creator's own items (1)" in text and "shares 2 files with Crow Folk" in text
+    assert "`native|P/Invoke core` (also in Crow Folk - Ashes Below (2))" in text
+
+    # A second new item by the same author reads the cached manifest: no further login.
+    store.enqueue(mod("10", "f2", "zy", "Crow Folk Extras", 100 * day), "new", 2000)
+    msg = run_one(cfg, store, fetcher, scanner, 2001)
+    assert "creator-files 2" in msg and "gain" not in msg and asked == ["f1", "m1", "u1", "f2"]
+
+    # The same files from another account are that account's gains.
+    store.enqueue(mod("11", "x1", "thief", "Crow Folk - Ashes Below", 100 * day), "new", 3000)
+    msg = run_one(cfg, store, fetcher, scanner, 3001)
+    assert "gain 2" in msg and "creator-files" not in msg
+
+
+def test_a_creators_item_in_local_state_costs_no_login_and_matched_alerts_stay_alerts(env, monkeypatch):
+    cfg, store, fetcher, scanner = env       # sibling_max 0: no Steam listing, local state only
+    day = 86400
+    dll = ("Assemblies/Tool.dll", 4000, "a" * 40)
+    fetcher.versions = {"o1": [dll], "n1": [("1.6/Assemblies/Tool.dll", 4000, "a" * 40)]}
+    proc = {"Tier": "alert", "Class": "process", "What": "System.Diagnostics.Process::Start", "Where": "T::Run",
+            "Context": None}
+    scanner.by_version = {"o1": [dict(proc, File="Assemblies/Tool.dll")],
+                          "n1": [dict(proc, File="1.6/Assemblies/Tool.dll")]}
+    monkeypatch.setattr(pipeline.steam, "user_files", lambda *a: pytest.fail("no listing while sibling_max is 0"))
+
+    def mod(i, h, created):
+        return {"id": i, "hcontent": h, "title": "Tool", "creator": "me", "time_created": created,
+                "time_updated": created + 60, "file_size": 10, "subs": 0, "file_type": 0, "banned": False,
+                "consumer_appid": 294100}
+
+    store.enqueue(mod("1", "o1", 10 * day), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    store.enqueue(mod("2", "n1", 100 * day), "new", 2000)
+    msg = run_one(cfg, store, fetcher, scanner, 2001)
+    assert "alert 1" in msg and "creator-files 1" in msg
+    rows = store.db.execute("SELECT kind, detail FROM events WHERE id='2'").fetchall()
+    ev = {e["kind"]: json.loads(e["detail"]) for e in rows}
+    assert ev["alert"]["creator_files"] == {"process|System.Diagnostics.Process": ["Tool (1)"]}
+    alert = min((cfg.data / "alerts").glob("*-2.md")).read_text()
+    assert "byte for byte in the creator's older item Tool (1)" in alert
