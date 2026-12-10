@@ -1,9 +1,11 @@
-"""The mods schema in Supabase, through its REST interface.
+"""The mods and sentinel schemas in Supabase, through their REST interface.
 
-rim-sentinel pushes every finished version there (item and version rows, never flags) and, when
+rim-sentinel pushes every finished version to mods (item and version rows: facts only) and, when
 its local state has no earlier version of an item, as after a reboot clears /dev/shm, reads the
-item's newest version back from there to compare with. The secret key travels on the `apikey`
-header and the schema on the Accept-Profile and Content-Profile headers.
+item's newest version back from there to compare with. What it suspects goes to sentinel: its
+events, the evidence behind them, and a record of each run, which says what stretch of Steam's
+listing it read; a run with no local checkpoint resumes from the newest of those. The secret key
+travels on the `apikey` header and the schema on the Accept-Profile and Content-Profile headers.
 """
 
 import json
@@ -13,9 +15,15 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 
+from . import events as ev
 from . import profile
 
 UPSERT = "resolution=merge-duplicates,return=minimal"
+UPSERT_RETURN = "resolution=merge-duplicates,return=representation"
+EVENT_KEY = "workshop_id,hcontent,kind,rules"
+# A run record's fields, as the runs table names them.
+RUN_FIELDS = ("host", "started_at", "ended_at", "outcome", "resumed_from", "covered_from", "covered_to",
+              "selftest", "queued", "reconciled", "scanned", "failed", "queue_left", "events", "rules", "build", "note")
 NO_SIZE_COLUMN = ("the file_size column is missing: run sql/mods-schema.sql's "
                   "`alter table mods.versions add column` line in the SQL editor")
 NO_NAMESPACES_COLUMN = ("the namespaces column is missing: run sql/mods-schema.sql's `alter table mods.versions "
@@ -70,16 +78,23 @@ class Remote:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             raise RemoteError(f"Supabase unreachable: {type(e).__name__}") from None
 
+    def sibling(self, schema):
+        """The same project, another schema."""
+        return Remote(self.url, self.key, schema=schema, timeout=self.timeout)
+
     def check(self):
         """Raise RemoteError with the fix when the schema cannot be read."""
+        table = "runs" if self.schema == "sentinel" else "versions"
         try:
-            self.request("GET", "/rest/v1/versions?select=hcontent&limit=1")
+            self.request("GET", f"/rest/v1/{table}?select=*&limit=1")
         except RemoteError as e:
             text = str(e)
             if "PGRST106" in text:
-                raise RemoteError("the mods schema is not exposed: add `mods` under Data API, Exposed schemas") from None
+                raise RemoteError(f"the {self.schema} schema is not exposed: add `{self.schema}` under Data API, "
+                                  "Exposed schemas, and press Save") from None
             if "PGRST205" in text or "42P01" in text:
-                raise RemoteError("the mods tables are missing: apply sql/mods-schema.sql in the SQL editor") from None
+                raise RemoteError(f"the {self.schema} tables are missing: apply sql/{self.schema}-schema.sql in the "
+                                  "SQL editor") from None
             raise
 
     def latest(self, workshop_id, hcontent, before):
@@ -131,6 +146,49 @@ class Remote:
                         "created": epoch(it.get("created_at")), "package_id": r.get("package_id"),
                         "ns": r.get("namespaces") or []})
         return out
+
+    def push_events(self, groups, batch=100):
+        """Send merged events (event_rows' output) and replace each one's evidence. Returns the
+        local event numbers sent."""
+        sent = []
+        for k in range(0, len(groups), batch):
+            chunk = groups[k:k + batch]
+            rows = json.loads(self.request("POST", f"/rest/v1/events?on_conflict={EVENT_KEY}&select=id,{EVENT_KEY}",
+                                           [g["row"] for g in chunk], UPSERT_RETURN) or b"[]")
+            ids = {(r["workshop_id"], r["hcontent"], r["kind"], r["rules"]): r["id"] for r in rows}
+            proof = []
+            for g in chunk:
+                r = g["row"]
+                eid = ids[(r["workshop_id"], r["hcontent"], r["kind"], r["rules"])]
+                proof += [{"event_id": eid, "n": n, **e} for n, e in enumerate(g["evidence"])]
+            self.request("DELETE", f"/rest/v1/evidence?event_id=in.({','.join(str(i) for i in sorted(ids.values()))})")
+            for j in range(0, len(proof), 1000):
+                self.request("POST", "/rest/v1/evidence", proof[j:j + 1000], "return=minimal")
+            for g in chunk:
+                sent += g["ns"]
+        return sent
+
+    def push_runs(self, records):
+        if records:
+            self.request("POST", "/rest/v1/runs", [{f: r.get(f) for f in RUN_FIELDS} for r in records], "return=minimal")
+
+    def last_covered(self):
+        """The end of the newest stretch of Steam's listing a run read, as epoch seconds, or None."""
+        q = urllib.parse.urlencode({"select": "covered_to", "covered_to": "not.is.null",
+                                    "order": "covered_to.desc", "limit": "1"})
+        rows = json.loads(self.request("GET", f"/rest/v1/runs?{q}") or b"[]")
+        return epoch(rows[0]["covered_to"]) if rows else None
+
+    def latest_versions(self, page=1000):
+        """{workshop_id: newest hcontent} for every item in the mods schema."""
+        out = {}
+        while True:
+            q = urllib.parse.urlencode({"select": "workshop_id,latest_hcontent", "order": "workshop_id",
+                                        "limit": str(page), "offset": str(len(out))})
+            rows = json.loads(self.request("GET", f"/rest/v1/items?{q}") or b"[]")
+            out.update({str(r["workshop_id"]): r["latest_hcontent"] for r in rows})
+            if len(rows) < page:
+                return out
 
     def sizeless(self, page=1000):
         """Every version with no file_size, as (workshop_id, hcontent) pairs."""
@@ -199,13 +257,88 @@ def version_payload(v):
     }
 
 
-def sync(store, remote, now, batch=200, done=None):
+def event_rows(rows, flagged=None):
+    """Merge the local events of one version and kind (store.events_of) into one row per rule
+    set, as the sentinel schema keys them: {"row", "evidence", "ns"}. Keys and evidence are
+    the union of the events', in order; a bundle event's count is the sum of theirs. An event
+    raised before events kept their own rule set, summary and evidence takes the version's rule
+    set, a summary written now, and evidence from its findings file under `flagged` (a folder)
+    or else from its samples."""
+    groups = {}
+    for r in rows:
+        prof = json.loads(r["profile"] or "{}") if r["profile"] else {}
+        rules = r["rules"] or profile.rules_of(prof)
+        groups.setdefault(rules, []).append(r)
+    out = []
+    for rules, rs in groups.items():
+        first, kind = rs[0], rs[0]["kind"]
+        keys, proof, seen, sent, count = [], [], set(), {}, 0
+        for r in rs:
+            d = json.loads(r["detail"] or "{}")
+            keys += [k for k in d.get("keys") or [] if k not in keys]
+            count += d.get("count") or 0
+            sent.update({f: d[f] for f in ev.SENT_DETAIL if f in d})
+            if r["evidence"] is not None:
+                found = json.loads(r["evidence"])
+            else:
+                found = None
+                if flagged is not None:
+                    found = ev.evidence_from_flagged(flagged / r["id"] / f"{r['hcontent']}.jsonl", d.get("keys") or [])
+                if found is None:
+                    found = ev.evidence_from_samples(d.get("samples"), ev.level(kind))
+            for e in found:
+                mark = (e["key"], e["class"], e["what"], e["location"], e["file"])
+                if mark not in seen:
+                    seen.add(mark)
+                    proof.append(e)
+        if kind == "bundle":
+            sent["count"] = count
+        previous = json.loads(first["detail"] or "{}").get("previous")
+        summary = rs[0]["summary"] if len(rs) == 1 and rs[0]["summary"] else ev.summary(kind, keys, previous, sent)
+        out.append({"row": {"workshop_id": int(first["id"]), "hcontent": first["hcontent"], "kind": kind,
+                            "level": ev.level(kind), "rules": rules, "keys": keys, "summary": summary,
+                            "previous_hcontent": previous, "detail": sent, "raised_at": iso(min(r["at"] for r in rs))},
+                    "evidence": proof, "ns": [r["n"] for r in rs]})
+    return out
+
+
+def run_payload(record):
+    """A local run record (cli.Run) as a runs row."""
+    out = {f: record.get(f) for f in RUN_FIELDS}
+    for f in ("started_at", "ended_at", "covered_from", "covered_to"):
+        out[f] = iso(out[f])
+    return out
+
+
+def sync_sentinel(store, sentinel, done, batch=200, flagged=None):
+    """Send every event not yet sent whose version has been, merged with the others of its version
+    and kind, then every run record not yet sent."""
+    while True:
+        groups = store.unsynced_event_groups(batch)
+        if not groups:
+            break
+        merged = []
+        for g in groups:
+            merged += event_rows(store.events_of(g["id"], g["hcontent"], g["kind"]), flagged)
+        store.mark_events_synced(sentinel.push_events(merged))
+        done["events"] += len(merged)
+    while True:
+        rows = store.unsynced_runs(batch)
+        if not rows:
+            return
+        sentinel.push_runs([run_payload(json.loads(r["record"])) for r in rows])
+        store.mark_runs_synced([r["n"] for r in rows])
+        done["runs"] += len(rows)
+
+
+def sync(store, remote, now, batch=200, done=None, sentinel=None, flagged=None):
     """Send every finished version not yet sent, with its item, then every item whose title,
-    creator or publication time changed since it was sent. Returns (versions sent, items sent
-    without a version); `done`, a dict, holds the same counts as they grow, for a caller that
-    reports them after an error."""
+    creator or publication time changed since it was sent, then (with `sentinel`) the events and
+    run records not yet sent. Returns (versions sent, items sent without a version); `done`, a
+    dict, holds those counts and the events and runs sent as they grow, for a caller that reports
+    them after an error."""
     done = {} if done is None else done
-    done.update(versions=0, items=0)
+    done.update(versions=0, items=0, events=0, runs=0)
     while True:
         rows = store.unsynced(batch)
         if not rows:
@@ -220,10 +353,13 @@ def sync(store, remote, now, batch=200, done=None):
     while True:
         rows = store.unsynced_items(batch)
         if not rows:
-            return done["versions"], done["items"]
+            break
         remote.push([item_payload(i, store.newest_done(i["id"]), now) for i in rows], [])
         store.mark_synced([], [i["id"] for i in rows])
         done["items"] += len(rows)
+    if sentinel is not None:
+        sync_sentinel(store, sentinel, done, batch, flagged)
+    return done["versions"], done["items"]
 
 
 def backfill_sizes(store, remote, details=None, write=True):

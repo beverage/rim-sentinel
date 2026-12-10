@@ -4,7 +4,8 @@
 --
 -- Only facts a mod or Steam publishes, each with when it was read. No subscriber counts (they
 -- change constantly) and nothing about modders beyond the raw creator id and author text.
--- rim-sentinel's flags stay out of this project: a flag is an unconfirmed suspicion.
+-- What rim-sentinel suspects lives in the sentinel schema (sql/sentinel-schema.sql), not here:
+-- mods holds only facts.
 
 create schema if not exists mods;
 grant usage on schema mods to service_role;

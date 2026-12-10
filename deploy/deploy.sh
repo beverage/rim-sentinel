@@ -37,6 +37,11 @@ COPYFILE_DISABLE=1 tar -c --no-mac-metadata --no-xattrs --exclude __pycache__ \
   src scanner/known.txt deploy build/mod-scan build/canary-mod build/depotdownloader README.md \
   | ssh "$host" 'tar -C ~/rim-sentinel -xf - && cp ~/rim-sentinel/deploy/rim-sentinel.service ~/rim-sentinel/deploy/rim-sentinel.timer ~/.config/systemd/user/ && systemctl --user daemon-reload'
 
+# The commit deployed, for each run's record; "+dirty" when src/ differs from it.
+build=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+[ -z "$(git status --porcelain -- src 2>/dev/null)" ] || build="$build+dirty"
+printf '%s\n' "$build" | ssh "$host" 'cat > ~/rim-sentinel/BUILD'
+
 if [ -n "$key" ]; then
   { printf 'STEAM_API_KEY='; tr -d '\r\n' < "$key"; printf '\n'; } \
     | ssh "$host" 'umask 077; mkdir -p ~/.config/rim-sentinel; f=~/.config/rim-sentinel/env; touch "$f"; grep -v "^STEAM_API_KEY=" "$f" > "$f.new" || true; cat >> "$f.new"; mv "$f.new" "$f"'

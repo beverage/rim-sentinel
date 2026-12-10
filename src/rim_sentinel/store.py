@@ -1,7 +1,8 @@
-"""State in one SQLite file: items, the versions seen of each, events, and the poll checkpoint.
+"""State in one SQLite file: items, the versions seen of each, events, runs, and the poll checkpoint.
 
 A finished version is marked unsynced until it reaches the mods schema in Supabase, so a run
-that cannot reach Supabase loses nothing: the next one sends it. An item is marked unsynced the
+that cannot reach Supabase loses nothing: the next one sends it. Events and runs wait the same
+way for the sentinel schema; an event goes only after its version, which it refers to. An item is marked unsynced the
 same way when its title, creator or publication time changes, so Supabase gets the change even
 when no new version comes with it. Subscriber counts stay here, to order the queue, and are
 never sent.
@@ -22,15 +23,21 @@ CREATE TABLE IF NOT EXISTS versions(
     PRIMARY KEY (id, hcontent));
 CREATE INDEX IF NOT EXISTS versions_status ON versions(status);
 CREATE TABLE IF NOT EXISTS events(
-    n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, id TEXT, hcontent TEXT, kind TEXT, detail TEXT);
+    n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, id TEXT, hcontent TEXT, kind TEXT, detail TEXT,
+    rules TEXT, summary TEXT, evidence TEXT, synced INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS runs(
+    n INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT, synced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 """
 
 DONE = ("scanned", "carried")
 # Columns added after the first deployment, for state files made before them. An items.synced
 # added this way starts at 0, so the next sync sends every item once more.
+# Events from before rules, summary and evidence were kept have them filled when they are sent
+# (remote.event_rows).
 ADDED = {"items": {"created": "INTEGER", "synced": "INTEGER DEFAULT 0"},
-         "versions": {"synced": "INTEGER DEFAULT 0"}}
+         "versions": {"synced": "INTEGER DEFAULT 0"},
+         "events": {"rules": "TEXT", "summary": "TEXT", "evidence": "TEXT", "synced": "INTEGER DEFAULT 0"}}
 # Finished versions with their item's title, creator and publication time.
 FINISHED = ("SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
             " WHERE v.status IN ('scanned','carried')")
@@ -165,10 +172,52 @@ class Store:
             r = self.db.execute("SELECT status FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
         return r["status"]
 
-    def event(self, now, item_id, hcontent, kind, detail):
+    def event(self, now, item_id, hcontent, kind, detail, rules=None, summary=None, evidence=None):
         with self.db:
-            self.db.execute("INSERT INTO events(at, id, hcontent, kind, detail) VALUES(?,?,?,?,?)",
-                            (now, item_id, hcontent, kind, json.dumps(detail, sort_keys=True)))
+            self.db.execute(
+                "INSERT INTO events(at, id, hcontent, kind, detail, rules, summary, evidence) VALUES(?,?,?,?,?,?,?,?)",
+                (now, item_id, hcontent, kind, json.dumps(detail, sort_keys=True), rules, summary,
+                 None if evidence is None else json.dumps(evidence)))
+
+    def events_since(self, since):
+        return self.db.execute("SELECT COUNT(*) FROM events WHERE at>=?", (since,)).fetchone()[0]
+
+    def unsynced_event_groups(self, limit):
+        """(id, hcontent, kind) of events not yet sent whose version has been, oldest first. Events
+        of one version and kind are sent together, so a later one merges with the first's row."""
+        return self.db.execute(
+            "SELECT DISTINCT e.id, e.hcontent, e.kind FROM events e JOIN versions v USING(id, hcontent)"
+            " WHERE e.synced=0 AND v.synced=1 AND v.status IN ('scanned','carried')"
+            " ORDER BY e.id, e.hcontent, e.kind LIMIT ?", (limit,)).fetchall()
+
+    def events_of(self, item_id, hcontent, kind):
+        """Every event of a version and kind, sent or not, oldest first, with the version's profile
+        (for the rule set of an event raised before events kept their own)."""
+        return self.db.execute(
+            "SELECT e.*, v.profile FROM events e LEFT JOIN versions v USING(id, hcontent)"
+            " WHERE e.id=? AND e.hcontent=? AND e.kind=? ORDER BY e.n", (item_id, hcontent, kind)).fetchall()
+
+    def mark_events_synced(self, ns):
+        with self.db:
+            self.db.executemany("UPDATE events SET synced=1 WHERE n=?", [(n,) for n in ns])
+
+    def unsynced_event_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM events WHERE synced=0 AND id<>'selftest'").fetchone()[0]
+
+    def record_run(self, record):
+        with self.db:
+            return self.db.execute("INSERT INTO runs(record) VALUES(?)", (json.dumps(record, sort_keys=True),)).lastrowid
+
+    def unsynced_runs(self, limit):
+        return self.db.execute("SELECT * FROM runs WHERE synced=0 ORDER BY n LIMIT ?", (limit,)).fetchall()
+
+    def mark_runs_synced(self, ns):
+        with self.db:
+            self.db.executemany("UPDATE runs SET synced=1 WHERE n=?", [(n,) for n in ns])
+
+    def failed_since(self, since):
+        return self.db.execute("SELECT COUNT(*) FROM versions WHERE status='failed' AND done>=?",
+                               (since,)).fetchone()[0]
 
     def counts(self):
         return {r["status"]: r["n"] for r in self.db.execute("SELECT status, COUNT(*) n FROM versions GROUP BY status")}

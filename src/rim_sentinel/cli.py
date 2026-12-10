@@ -1,8 +1,12 @@
 """rim-sentinel: watch RimWorld's Workshop for updates that gain dangerous capabilities.
 
-    rim-sentinel run [--budget-min 25]   self-test, poll, scan the queue, read missing About.xml
-                                         files, send to Supabase, write today's digest
-    rim-sentinel poll [--since-hours 2]  queue every version uploaded since the checkpoint
+    rim-sentinel run [--budget-min 25]   self-test, poll, check Steam against Supabase once a day,
+                                         scan the queue, read missing About.xml files, send to
+                                         Supabase with a record of the run, write today's digest
+    rim-sentinel poll [--since-hours 2]  queue every version uploaded since the checkpoint (with no
+                                         checkpoint here, since the last run Supabase recorded)
+    rim-sentinel reconcile               queue each item's current version on Steam where Supabase
+                                         holds an older one
     rim-sentinel scan [--budget-min M] [--limit N]
     rim-sentinel baseline --top N        queue the current version of the N most subscribed items
     rim-sentinel rescan ITEM...          queue each item's newest version to be scanned again
@@ -13,7 +17,8 @@
                                          --bytecode also fetches the unmatched .pyc caches to
                                          read their headers
     rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
-    rim-sentinel sync                    send finished versions to the mods schema in Supabase
+    rim-sentinel sync                    send finished versions to the mods schema in Supabase, and
+                                         events and run records to the sentinel schema
     rim-sentinel sizes [--dry-run]       fill file_size in Supabase for versions sent without it
     rim-sentinel selftest                scan the canary mod; exit 3 unless it trips what it should
     rim-sentinel report [--day YYYY-MM-DD]
@@ -25,13 +30,15 @@ import fcntl
 import json
 import re
 import shutil
+import socket
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import archives, bundle, config, pipeline, remote, report, steam
+from . import archives, bundle, config, pipeline, profile, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
@@ -70,6 +77,10 @@ CANARY_AT = {
     ("process", "ModScanCanary.NeverCalled::OrElse"),
 }
 CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help")}
+# A run with no local checkpoint reads back at most this far, whatever Supabase says.
+MAX_RESUME_S = 30 * 86400
+# How often a run compares Steam's current versions with Supabase's newest (and after a reboot).
+RECONCILE_EVERY_S = 86400
 HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
                ("references", lambda w: ": references " in w))
 
@@ -143,13 +154,37 @@ def canary_gaps(findings):
     return missing + [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]
 
 
-def poll(cfg, store, since_hours=2.0, margin=3600, now=None):
+def resume_point(cfg, store, sentinel_db, now, since_hours):
+    """Where a poll starts, and where that came from: the local checkpoint; else the end of the
+    newest stretch a run recorded in Supabase (after a reboot), at most MAX_RESUME_S back; else
+    since_hours ago."""
+    cp = store.get("checkpoint")
+    if cp:
+        return int(cp), "local"
+    if sentinel_db is not None:
+        try:
+            last = sentinel_db.last_covered()
+        except remote.RemoteError as e:
+            say(cfg, f"poll: no checkpoint read from Supabase: {e}")
+            last = None
+        if last:
+            if now - last > MAX_RESUME_S:
+                say(cfg, f"poll: the last covered stretch ended {pipeline.utc(last)}; reading back "
+                         f"{MAX_RESUME_S // 86400} days only, the rest stays a gap")
+                last = now - MAX_RESUME_S
+            return last, "supabase"
+    return int(now - since_hours * 3600), "default"
+
+
+def poll(cfg, store, since_hours=2.0, margin=3600, now=None, sentinel_db=None, info=None):
+    """Queue what the listing shows since the checkpoint. With `info`, a dict, also sets what a
+    run record keeps: covered_from, covered_to, resumed_from, queued."""
     if not cfg.api_key:
         raise SystemExit("no Steam Web API key: set STEAM_API_KEY in ~/.config/rim-sentinel/env")
     now = now or int(time.time())
-    cp = store.get("checkpoint")
-    since = int(cp) if cp else int(now - since_hours * 3600)
-    items, pages = steam.recent(cfg.api_key, since, margin)
+    since, source = resume_point(cfg, store, sentinel_db, now, since_hours)
+    read = {}
+    items, pages = steam.recent(cfg.api_key, since, margin, info=read)
     newest, added, skipped = since, {"update": 0, "new": 0, "first-seen": 0}, 0
     for it in items:
         newest = max(newest, it["time_updated"])
@@ -165,9 +200,47 @@ def poll(cfg, store, since_hours=2.0, margin=3600, now=None):
         if store.enqueue(it, why, now):
             added[why] += 1
     store.put("checkpoint", newest)
-    return (f"poll: {pages} pages, {len(items)} items published or updated since {pipeline.utc(since - margin)}; "
-            f"queued {added['update']} updates, {added['new']} new items, {added['first-seen']} first seen; "
-            f"{skipped} not scannable")
+    if info is not None:
+        info.update(covered_from=read["reached"], covered_to=newest, resumed_from=source, queued=sum(added.values()))
+    short = (f"; the pages ran out at {pipeline.utc(read['reached'])}, so the stretch before it stays a gap"
+             if read["reached"] > since - margin else "")
+    return (f"poll: {pages} pages, {len(items)} items published or updated since {pipeline.utc(since - margin)} "
+            f"(checkpoint: {source}); queued {added['update']} updates, {added['new']} new items, "
+            f"{added['first-seen']} first seen; {skipped} not scannable{short}")
+
+
+def reconcile(cfg, store, remote_db, now, force=False):
+    """Queue the current version on Steam of every item whose newest version in Supabase is
+    another, so what a gap in polling or a lost queue left out is scanned. Runs once a day, and
+    on the first run after a reboot. Returns the number queued, or None when not due."""
+    last = store.get("reconciled_at")
+    if remote_db is None or not cfg.api_key or (not force and last and now - int(last) < RECONCILE_EVERY_S):
+        return None
+    latest = remote_db.latest_versions()
+    current = steam.details(cfg.api_key, latest.keys())
+    added = 0
+    for item_id, h in latest.items():
+        it = current.get(item_id)
+        if it and it["hcontent"] != h and steam.scannable(it) and store.enqueue(it, "reconcile", now):
+            added += 1
+    store.put("reconciled_at", now)
+    say(cfg, f"reconcile: {len(latest)} items in Supabase, {len(current)} returned by Steam; queued {added} "
+             f"versions Supabase did not hold" + (f"; {len(latest) - len(current)} not returned (removed or hidden)"
+                                                  if len(current) < len(latest) else ""))
+    return added
+
+
+def connect_sentinel(cfg, remote_db):
+    """The sentinel schema beside remote_db, or None (said once) when it is not reachable."""
+    if remote_db is None:
+        return None
+    s = remote_db.sibling("sentinel")
+    try:
+        s.check()
+    except remote.RemoteError as e:
+        say(cfg, f"supabase: {e}; events and run records wait for a later run")
+        return None
+    return s
 
 
 def connect(cfg):
@@ -223,16 +296,85 @@ def about(cfg, store, budget_s, limit=None, fetcher=None):
     return n
 
 
-def sync(cfg, store, remote_db):
+def sync(cfg, store, remote_db, sentinel_db=None):
     if remote_db is None:
         return
     done = {}
     try:
-        n, items = remote.sync(store, remote_db, int(time.time()), done=done)
-        say(cfg, f"supabase: sent {n} versions" + (f", and the details of {items} items" if items else ""))
+        n, items = remote.sync(store, remote_db, int(time.time()), done=done, sentinel=sentinel_db,
+                               flagged=cfg.data / "flagged")
+        say(cfg, f"supabase: sent {n} versions" + (f", and the details of {items} items" if items else "")
+            + (f"; {done['events']} events and {done['runs']} run records" if sentinel_db is not None else ""))
     except remote.RemoteError as e:
-        say(cfg, f"supabase: send stopped after {done.get('versions', 0)} versions and {done.get('items', 0)} items: "
-                 f"{e}; {store.unsynced_count()} versions and {store.unsynced_item_count()} items wait for a later run")
+        say(cfg, f"supabase: send stopped after {done.get('versions', 0)} versions, {done.get('items', 0)} items, "
+                 f"{done.get('events', 0)} events and {done.get('runs', 0)} run records: {e}; "
+                 f"{store.unsynced_count()} versions, {store.unsynced_item_count()} items and "
+                 f"{store.unsynced_event_count()} events wait for a later run")
+
+
+def build_id():
+    """The rim-sentinel commit this copy came from: deploy.sh writes it beside src/ as BUILD; a
+    checkout answers git; else None."""
+    here = Path(__file__).resolve().parents[2]
+    try:
+        return (here / "BUILD").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["git", "-C", str(here), "rev-parse", "--short", "HEAD"], capture_output=True,
+                             text=True, timeout=10, check=False)
+        return out.stdout.strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def run(cfg, store, budget_min):
+    """One run of the watch, recorded: the record is kept locally and sent with the rest."""
+    started = time.time()
+    rec = {"host": socket.gethostname(), "started_at": int(started), "rules": profile.RULES, "build": build_id(),
+           "outcome": "failed"}
+    remote_db = sentinel_db = None
+    try:
+        ok, msg = selftest(cfg)
+        say(cfg, msg)
+        rec["selftest"] = ok
+        if not ok:
+            rec["note"] = msg[:500]
+            pipeline.raise_alert(cfg, "selftest", "scanner", {
+                "title": "the scanner's self-test failed", "subs": 0, "previous": None,
+                "time_updated": int(time.time()), "keys": [], "samples": {}}, int(time.time()))
+            return 3
+        remote_db = connect(cfg)
+        sentinel_db = connect_sentinel(cfg, remote_db)
+        say(cfg, poll(cfg, store, sentinel_db=sentinel_db, info=rec))
+        rec["outcome"] = "partial"
+        try:
+            rec["reconciled"] = reconcile(cfg, store, remote_db, int(time.time()))
+        except (remote.RemoteError, steam.SteamError) as e:
+            say(cfg, f"reconcile: stopped: {e}; the next run tries again")
+        fetcher = fetcher_for(cfg)
+        left = budget_min * 60 - (time.time() - started)
+        n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
+        rec["scanned"] = n
+        if not drained:
+            rec["note"] = "Steam refused a login; the queue waits"
+        if drained and store.counts().get("queued", 0) == 0:
+            about(cfg, store, budget_min * 60 - (time.time() - started), fetcher=fetcher)
+        for line in pipeline.retry_bundles(cfg, store, started + budget_min * 60):
+            say(cfg, line)
+        rec["outcome"] = "ok" if drained else "partial"
+        return 0
+    except BaseException as e:  # SystemExit too: a missing tool ends the run, and the record says so
+        rec["note"] = f"{type(e).__name__}: {e}"[:500]
+        raise
+    finally:
+        rec.update(ended_at=int(time.time()), queue_left=store.counts().get("queued", 0),
+                   failed=store.failed_since(int(started)), events=store.events_since(int(started)))
+        store.record_run(rec)
+        sync(cfg, store, remote_db, sentinel_db)
+        path = report.write(cfg, store, today())
+        say(cfg, f"run: {rec['outcome']}; scanned {rec.get('scanned', 0)} versions in {time.time() - started:.0f} s; "
+                 f"queue {json.dumps(store.counts(), sort_keys=True)}; digest {path}")
 
 
 def sizes(cfg, store, remote_db, dry_run=False):
@@ -329,6 +471,7 @@ def main(argv=None):
     r.add_argument("--budget-min", type=float, default=25)
     p = sub.add_parser("poll")
     p.add_argument("--since-hours", type=float, default=2)
+    sub.add_parser("reconcile")
     s = sub.add_parser("scan")
     s.add_argument("--budget-min", type=float, default=25)
     s.add_argument("--limit", type=int)
@@ -369,29 +512,13 @@ def main(argv=None):
         store = Store(cfg.db)
         try:
             if args.cmd == "run":
-                started = time.time()
-                ok, msg = selftest(cfg)
-                say(cfg, msg)
-                if not ok:
-                    pipeline.raise_alert(cfg, "selftest", "scanner", {
-                        "title": "the scanner's self-test failed", "subs": 0, "previous": None,
-                        "time_updated": int(time.time()), "keys": [], "samples": {}}, int(time.time()))
-                    return 3
-                say(cfg, poll(cfg, store))
-                remote_db = connect(cfg)
-                fetcher = fetcher_for(cfg)
-                left = args.budget_min * 60 - (time.time() - started)
-                n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
-                if drained and store.counts().get("queued", 0) == 0:
-                    about(cfg, store, args.budget_min * 60 - (time.time() - started), fetcher=fetcher)
-                for line in pipeline.retry_bundles(cfg, store, started + args.budget_min * 60):
-                    say(cfg, line)
-                sync(cfg, store, remote_db)
-                path = report.write(cfg, store, today())
-                say(cfg, f"run: scanned {n} versions in {time.time() - started:.0f} s; "
-                         f"queue {json.dumps(store.counts(), sort_keys=True)}; digest {path}")
+                return run(cfg, store, args.budget_min)
             elif args.cmd == "poll":
-                say(cfg, poll(cfg, store, args.since_hours))
+                remote_db = connect(cfg) if not store.get("checkpoint") else None
+                say(cfg, poll(cfg, store, args.since_hours, sentinel_db=connect_sentinel(cfg, remote_db)))
+            elif args.cmd == "reconcile":
+                if reconcile(cfg, store, connect(cfg), int(time.time()), force=True) is None:
+                    return 1
             elif args.cmd == "scan":
                 n, _ = scan(cfg, store, args.budget_min * 60, args.limit, remote_db=connect(cfg))
                 say(cfg, f"scan: {n} versions; queue {json.dumps(store.counts(), sort_keys=True)}")
@@ -399,7 +526,8 @@ def main(argv=None):
                 n = about(cfg, store, args.budget_min * 60, args.limit)
                 say(cfg, f"about: read {n}; {len(store.missing_about(100000))} still to read")
             elif args.cmd == "sync":
-                sync(cfg, store, connect(cfg))
+                remote_db = connect(cfg)
+                sync(cfg, store, remote_db, connect_sentinel(cfg, remote_db))
             elif args.cmd == "sizes":
                 return sizes(cfg, store, connect(cfg), args.dry_run)
             elif args.cmd == "baseline":
@@ -424,7 +552,8 @@ def main(argv=None):
                 print(f"data: {cfg.data}")
                 print(f"checkpoint: {pipeline.utc(int(cp)) if cp else 'none (first poll reads 2 hours back)'}")
                 print(f"versions: {json.dumps(store.counts(), sort_keys=True)}")
-                print(f"not yet in Supabase: {store.unsynced_count()} versions, {store.unsynced_item_count()} items; "
+                print(f"not yet in Supabase: {store.unsynced_count()} versions, {store.unsynced_item_count()} items, "
+                      f"{store.unsynced_event_count()} events; "
                       f"About.xml still to read: {len(store.missing_about(100000))}")
                 print(f"lock: {'free' if held else 'held by a running command'}")
         finally:
