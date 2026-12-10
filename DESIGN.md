@@ -240,7 +240,7 @@ records the dark value under the plain key and the light value under `-light`. T
 **Character:** One utilitarian sans at small sizes, as a game's information panels are, with monospace reserved for identifiers that come from mod files (packageIds, class names, file names).
 
 ### Hierarchy
-- **Wordmark** (700, 16px, 0.01em): "rim-sentinel" in the header; the only element above body size outside the window.
+- **Wordmark** (700, 16px, 0.01em): "Rim Sentinel" in the header; the only element above body size outside the window.
 - **Headline** (600, 17px): the details window's title.
 - **Title** (600, 14px/1.45): a row's mod title. First-seen titles drop to 500; quiet titles to 500 in muted.
 - **Body** (400, 14px/1.45): base text and the window's summary sentence, held to 65ch.

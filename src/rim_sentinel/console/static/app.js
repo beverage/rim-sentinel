@@ -718,7 +718,7 @@ function updateTitle() {
   const alerts = [...state.entries.values()].filter((e) => e.level === "alert").length;
   const parts = [];
   if (state.unseen) parts.push(`(${state.unseen})`);
-  parts.push("rim-sentinel");
+  parts.push("Rim Sentinel");
   if (alerts) parts.push(`· ${alerts} alert${alerts === 1 ? "" : "s"}`);
   document.title = parts.join(" ");
 }
