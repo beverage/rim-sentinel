@@ -209,7 +209,7 @@ records the dark value under the plain key and the light value under `-light`. T
 - **Setback Yellow** (`--gain`): the "gained" level, a version that gained a capability below alert. Level word, envelope, gain chips, "Gained:" readout lines, the warning state in the header. Its 13% mix (`gain-fill`) tints gained rows.
 
 ### Tertiary
-- **Good-News Blue** (`--first`): new and first-seen versions. The level word on rows and in the window head, and a new row's envelope (a first-seen row's envelope drops to faint, so a new mod reads first); the page's `accent-color`, and the fill of the jump button.
+- **Good-News Blue** (`--first`): new and first-seen versions. The level word on rows and in the window head, the seen word under an alert or gained level, and a new row's envelope (a first-seen row's envelope drops to faint, so a new mod reads first); the page's `accent-color`, and the fill of the jump button.
 
 ### Neutral
 - **Window Fill** (`--win`): the feed window, header, rows at rest, letters and the details window.
@@ -320,7 +320,7 @@ Window fill, slate border, square, 13px; faint placeholder.
 
 ### Feed rows (signature)
 - **Envelope:** drawn in the row's tone; first-seen and quiet rows draw it faint, so only alert, gain and new envelopes carry colour.
-- **Level word:** the tone colour, uppercase; faint for "No gain" and "Code unchanged".
+- **Level word:** the tone colour, uppercase; faint for "No gain" and "Code unchanged". A mod's first version with an alert or a gain adds its seen state on a second line, "New" or "First seen", in good-news blue; without one, that word is the level word.
 - **Main block:** title linked to the Workshop page (hover: yellow, underlined), packageId in muted mono, then a meta line where the author's name is in name gold.
 - **Tints:** alert rows on `alert-fill`, gain rows on `gain-fill`; others on the window fill with a 4% hover lift.
 - **Open row:** selected brown, with muted and faint text lightened to stay readable on it.

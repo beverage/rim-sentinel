@@ -209,9 +209,10 @@ def pick_previous(row, versions):
 
 
 def level(events, prev, scan, new_item=False):
-    """The row's level. With no alert or gain, an item's first version is "new" when Steam
-    published the mod at most profile.FRESH_S before that upload (is_new_item), and "first" when
-    the mod is older and rim-sentinel is only meeting it now."""
+    """The row's level. An item's first version also has a seen state, which the page shows
+    beside an alert or gain and which stands in for the level without one: "new" when Steam
+    published the mod at most profile.FRESH_S before that upload (is_new_item), "first" when the
+    mod is older and rim-sentinel is only meeting it now."""
     kinds = {k for k, _ in events}
     if "alert" in kinds:
         return "alert"

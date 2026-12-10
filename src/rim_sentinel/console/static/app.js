@@ -24,10 +24,9 @@ const TABS = [
   { id: "all", label: "All", has: () => true },
   { id: "alert", label: "Alerts", has: (e) => e.level === "alert" },
   { id: "gain", label: "Gained", has: (e) => e.level === "gain" },
-  // Every newly published mod, whatever its level: one with an alert or a gain is listed under
-  // that tab as well.
-  { id: "new", label: "New", has: (e) => e.new_item },
-  { id: "first", label: "First seen", has: (e) => e.level === "first" },
+  // New and First seen go by the seen state, so an alert or gained row is listed here as well.
+  { id: "new", label: "New", has: (e) => seen(e) === "new" },
+  { id: "first", label: "First seen", has: (e) => seen(e) === "first" },
   { id: "quiet", label: "Quiet", has: (e) => e.level === "quiet" || e.level === "carried" },
 ];
 const LETTERS = 7;
@@ -412,15 +411,29 @@ function row(e) {
   btn.setAttribute("aria-haspopup", "dialog");
   btn.addEventListener("click", () => openWindow(e));
 
-  art.append(envelope("ico"), when, el("div", "lvl", LEVELS[e.level]?.label ?? e.level), main, btn);
+  art.append(envelope("ico"), when, levelWords("div", e), main, btn);
   return art;
+}
+
+// Whether the mod was met before this version, apart from its level: "new" for the first version
+// of a mod Steam published at most 7 days before it, "first" for the first version seen of an
+// older mod, null for any later version.
+function seen(e) {
+  if (e.new_item) return "new";
+  return e.prev ? null : "first";
+}
+
+// The level word, with the seen state under it when the level is an alert or a gain.
+function levelWords(tag, e) {
+  const box = el(tag, "lvl", LEVELS[e.level]?.label ?? e.level);
+  const s = seen(e);
+  if (s && s !== e.level) box.append(el("span", "seen", LEVELS[s].label));
+  return box;
 }
 
 function meta(e) {
   const m = el("div", "meta");
   const bits = [];
-  // An alert or gain row's level word does not say the mod is new; the meta line does.
-  if (e.new_item && e.level !== "new") bits.push("newly published");
   if (e.supported_versions.length) bits.push(e.supported_versions.join(" "));
   if (e.size != null) bits.push(bytes(e.size));
   if (e.files != null) bits.push(`${e.files} files, ${e.code_files ?? 0} code`);
@@ -474,7 +487,7 @@ function openWindow(e) {
   const head = el("div", `win-head lvl-${e.level}`);
   const h = el("h2", null, e.title || e.name || `Item ${e.workshop_id}`);
   h.id = "win-title";
-  head.append(h, el("span", "lvl", LEVELS[e.level]?.label ?? e.level));
+  head.append(h, levelWords("span", e));
   if (e.package_id) head.append(el("code", "pkg", e.package_id));
 
   const body = el("div", "win-body");
@@ -580,14 +593,14 @@ function renderReadout(all) {
   const counts = new Map();
   for (const e of all) {
     if (e.level !== "alert" && e.level !== "gain") continue;
-    const seen = new Set();
+    const counted = new Set();
     for (const [kind, keys] of e.events) {
       const tone = kind === "alert" ? "alert" : "gain";
       for (const k of keys) {
         const cls = kind === "new-assembly" ? "new assembly" : splitKey(k).cls;
         const id = `${tone}|${cls}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
+        if (counted.has(id)) continue;
+        counted.add(id);
         counts.set(id, (counts.get(id) || 0) + 1);
       }
     }
@@ -639,8 +652,10 @@ function renderLetters(all) {
     b.type = "button";
     if (state.fresh.has(e.key)) b.classList.add("fresh");
     const title = e.title || e.name || `Item ${e.workshop_id}`;
-    b.append(envelope("env"), el("span", null, `${LEVELS[e.level].label}: ${title}`));
-    b.title = `${LEVELS[e.level].label}: ${title}, scanned ${full(parseTime(e.scanned_at))}`;
+    const s = seen(e);
+    const label = s ? `${LEVELS[e.level].label}, ${LEVELS[s].label}` : LEVELS[e.level].label;
+    b.append(envelope("env"), el("span", null, `${label}: ${title}`));
+    b.title = `${label}: ${title}, scanned ${full(parseTime(e.scanned_at))}`;
     b.setAttribute("aria-haspopup", "dialog");
     b.addEventListener("click", () => openLetter(e));
     const li = el("li");

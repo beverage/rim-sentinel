@@ -439,10 +439,11 @@ serves a page at `http://127.0.0.1:5310/` listing each version rim-sentinel has 
 first: what it gained over the item's previous version (worked out with the scanner's own
 comparison, so a row says what the scan said), and its capabilities, assemblies and About.xml
 fields on request. Filters pick out alerts, gains, new mods, first-seen items and versions with
-nothing new. A new mod is one Steam published at most 7 days before the version's upload; its
-first version reads "New" unless it has an alert or a gain, and the New filter lists it either
-way. "First seen" is an older mod rim-sentinel meets for the first time, usually through an
-update. The server listens on loopback only and answers only requests addressed to localhost.
+nothing new. New and First seen are a state a mod's first version carries beside its level: New
+when Steam published the mod at most 7 days before that upload, First seen when the mod is older
+and rim-sentinel is meeting it for the first time, usually through an update. A first version
+with an alert or a gain reads, for example, Alert and New, and is listed under both tabs. The
+server listens on loopback only and answers only requests addressed to localhost.
 
 It reads one of two sources, every 30 seconds (`--interval`):
 

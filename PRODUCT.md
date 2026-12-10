@@ -48,9 +48,10 @@ comparison, rather than with everything a mod can do.
 - Mod titles, About.xml fields and file names are written by mod authors, the untrusted party:
   always rendered as text, never as markup. The page runs under a strict CSP (no inline
   script or style).
-- Row levels: alert, gained, new (a mod Steam published at most 7 days before the version),
-  first seen (an older mod met for the first time), no gain, code unchanged. Capability tiers:
-  alert, review, note.
+- Row levels: alert, gained, no gain, code unchanged. A mod's first version also carries a seen
+  state, shown under an alert or gained level and on its own otherwise: new (Steam published the
+  mod at most 7 days before the version) or first seen (an older mod met for the first time).
+  Capability tiers: alert, review, note.
 - A per-version size (`file_size`) is being added to the schema; show it when present.
 
 ## Evidence on Hand

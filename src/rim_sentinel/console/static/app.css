@@ -316,6 +316,7 @@ h2, h3 { text-wrap: balance; }
 }
 
 .lvl-quiet .lvl, .lvl-carried .lvl { color: var(--faint); }
+.lvl .seen { display: block; margin-top: 2px; color: var(--first); }
 
 .main { grid-area: main; min-width: 0; }
 .row > .btn { grid-area: btn; }
