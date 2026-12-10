@@ -748,7 +748,7 @@ function renderStatus() {
   } else {
     const newest = parseTime(s.newest_scan);
     const mins = newest ? (now - newest.getTime()) / 60000 : Infinity;
-    text = newest ? `newest scan ${ago(newest, now)}` : "no scans yet";
+    text = newest ? `latest scan ${ago(newest, now)}` : "no scans yet";
     if (mins >= QUIET_RED_MIN) tone = "bad";
     else if (mins >= QUIET_AMBER_MIN) tone = "warn";
   }
@@ -773,7 +773,7 @@ function updateTitle() {
   const alerts = [...state.entries.values()].filter((e) => e.level === "alert").length;
   const parts = [];
   if (state.unseen) parts.push(`(${state.unseen})`);
-  parts.push("rim-sentinel");
+  parts.push("Rim Sentinel");
   if (alerts) parts.push(`· ${alerts} alert${alerts === 1 ? "" : "s"}`);
   document.title = parts.join(" ");
 }

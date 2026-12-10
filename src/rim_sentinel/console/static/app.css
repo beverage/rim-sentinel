@@ -1,7 +1,14 @@
 /* RimWorld's window language: the game's window fill, border and option colours, and its letter
-   colours for the levels. Colour values only; no texture, icon or font from the game.
+   colours for the levels. Colour values only; no texture, icon or font from the game. The
+   wordmark's face is RimWordFont, a fan-made font (2015) in the style of the game's logo.
    Each colour is light-dark(light, dark): the root's color-scheme picks one. Auto follows the
    system; the header's selector pins light or dark through data-theme. */
+@font-face {
+  font-family: "RimWord";
+  src: url("/RimWordFont.ttf") format("truetype");
+  font-display: swap;
+}
+
 :root {
   color-scheme: light dark;
   --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -102,9 +109,10 @@ h2, h3 { text-wrap: balance; }
 .brand { display: flex; align-items: baseline; gap: 16px; }
 
 .wordmark {
-  font-weight: 700;
-  font-size: 16px;
-  letter-spacing: 0.01em;
+  font-family: "RimWord", var(--sans);
+  font-weight: 400;
+  font-size: 20px;
+  letter-spacing: 0.02em;
 }
 
 .state {

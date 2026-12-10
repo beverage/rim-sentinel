@@ -263,7 +263,8 @@ def test_server_serves_feed_and_page_and_refuses_other_hosts(served):
     assert "script-src 'self'" in headers["Content-Security-Policy"]
     status, headers, body = get(served, "/")
     assert status == 200 and b"/app.js" in body
-    for path in ("/app.js", "/app.css", "/theme.js"):
+    assert "font-src 'self'" in headers["Content-Security-Policy"]
+    for path in ("/app.js", "/app.css", "/theme.js", "/RimWordFont.ttf"):
         assert get(served, path)[0] == 200
     with pytest.raises(urllib.error.HTTPError) as e:
         get(served, "/api/feed", host="rebind.example")
