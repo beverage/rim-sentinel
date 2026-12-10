@@ -83,7 +83,7 @@ class Store:
 
     def queued(self, limit=None, now=None, retry_after=900):
         """Queued versions, most subscribed first; one that just failed waits retry_after seconds."""
-        sql = ("SELECT v.*, i.title, i.subs FROM versions v JOIN items i USING(id) WHERE v.status='queued'"
+        sql = ("SELECT v.*, i.title, i.subs, i.created FROM versions v JOIN items i USING(id) WHERE v.status='queued'"
                " AND (v.tries=0 OR v.done IS NULL OR v.done<=?) ORDER BY i.subs DESC, v.time_updated ASC")
         if limit:
             sql += f" LIMIT {int(limit)}"

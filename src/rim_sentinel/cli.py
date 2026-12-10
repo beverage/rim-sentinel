@@ -35,9 +35,9 @@ from . import archives, bundle, config, pipeline, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
-CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "process", "script-host", "secret-path",
-                 "secrets"}
-CANARY_MIN_CLASSES = 28
+CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "mining", "process", "script-host",
+                 "secret-path", "secrets"}
+CANARY_MIN_CLASSES = 29
 # Script hosts the canary uses: each must be found by call, as a type its stand-in library
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",

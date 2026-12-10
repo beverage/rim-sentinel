@@ -63,14 +63,18 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
      run in the game's own process (PowerShell, IronPython, IronRuby, JavaScript, ClearScript,
      JScript.NET, Lua, Python through pythonnet, C# scripting), whether the code calls it,
      references its types, compiles it in, or names it in a string to load by reflection, a
-     webhook URL, browser or Discord token paths, Windows DPAPI, an executable named as an image
-     or text file;
+     webhook URL, browser or Discord token paths, Windows DPAPI, cryptocurrency mining strings
+     (the stratum protocol's scheme and method names, miner programs, the big pools), an
+     executable named as an image or text file;
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
-     loading assemblies from bytes, registry, and the rest of the 28 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 29 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
 
-   An item seen for the first time is a baseline: only its alerts count. A version that ships a
+   An item seen for the first time is a baseline: only its alerts count, unless Steam published
+   the item at most 7 days before the version's upload. Then its review-tier keys raise a
+   **gain** too, since a malicious mod is as likely to be uploaded new as to arrive in an
+   update, and a new mod has no last version to gain over. A version that ships a
    Python interpreter is also compared with upstream, and raises a **bundle** alert for files
    that differ from upstream or that no upstream archive put there, when the item's last check
    did not already report them (see [Checking a bundled Python](#checking-a-bundled-python)).

@@ -191,9 +191,12 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
                 return f"{item_id} {h} scan failed ({status}): {e}"
 
         cur = profile.build(findings, profile.assemblies(code))
-        d = profile.diff(prev["profile"] if prev else None, cur)
+        new_item = prev is None and profile.fresh(row["created"], row["time_updated"])
+        d = profile.diff(prev["profile"] if prev else None, cur, new_item)
         evs = profile.events(d)
         meta["baseline"] = d["baseline"]
+        if new_item:
+            meta["new_item"] = True
         if prev:
             meta["previous"] = prev["hcontent"]
         store.finish(item_id, h, "scanned", cur, code, meta, now)

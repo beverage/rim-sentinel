@@ -54,8 +54,8 @@ def env(tmp_path):
     store.close()
 
 
-def item(h, t, subs=50):
-    return {"id": "42", "hcontent": h, "title": "Some Mod", "creator": "1", "time_created": 1, "time_updated": t,
+def item(h, t, subs=50, created=1):
+    return {"id": "42", "hcontent": h, "title": "Some Mod", "creator": "1", "time_created": created, "time_updated": t,
             "file_size": 10, "subs": subs, "file_type": 0, "banned": False, "consumer_appid": 294100}
 
 
@@ -579,7 +579,8 @@ def test_a_zip_is_fetched_with_the_code_and_scanned_inside(env):
     }
     fetcher.content = {"Assets.zip": assets, "Hosting/Host.zip": plain}
 
-    store.enqueue(item("h1", 100), "new", 1000)
+    # An item published long before this upload: its first version reports alerts only.
+    store.enqueue(item("h1", 10**7, created=1), "new", 1000)
     msg = run_one(cfg, store, fetcher, scanner, 1001)
     assert "baseline" in msg and "no change" in msg and "1 code files and 2 zips" in msg
     # The zips come with the code; the one past ARCHIVE_MB does not.
@@ -592,13 +593,13 @@ def test_a_zip_is_fetched_with_the_code_and_scanned_inside(env):
     assert set(json.loads(v["files"])) == {"1.6/Assemblies/Foo.dll", "Assets.zip", "Hosting/Host.zip"}
 
     # Art only: neither the code nor a zip changed, so nothing is fetched.
-    store.enqueue(item("h2", 200), "update", 2000)
+    store.enqueue(item("h2", 10**7 + 100), "update", 2000)
     assert "code unchanged since h1" in run_one(cfg, store, fetcher, scanner, 2001)
     assert [h for h, _ in fetcher.downloads] == ["h1"]
 
     # Only the zip changed, and now it carries a Python runtime and an entry that climbs out.
     fetcher.content["Hosting/Host.zip"] = packed
-    store.enqueue(item("h3", 300), "update", 3000)
+    store.enqueue(item("h3", 10**7 + 200), "update", 3000)
     msg = run_one(cfg, store, fetcher, scanner, 3001)
     assert "vs h2" in msg and "alert" in msg
     assert "Hosting/Host.zip/_engine/python311.dll" in scanner.seen[-1]
@@ -612,3 +613,31 @@ def test_a_zip_is_fetched_with_the_code_and_scanned_inside(env):
     # The entry that climbs out is a review-tier gain.
     kinds = [r["kind"] for r in store.db.execute("SELECT kind FROM events ORDER BY n")]
     assert kinds == ["alert", "gain"]
+
+
+def test_a_fresh_item_reports_review_keys_on_its_first_version_and_an_old_one_does_not(env):
+    # A miner uploaded as a new mod: only a review-tier socket call, no previous version.
+    cfg, store, fetcher, scanner = env
+    dll = ("1.6/Assemblies/Foo.dll", 4096, "a" * 40)
+    fetcher.versions = {"h1": [dll], "h2": [dll]}
+    sock = {"Tier": "review", "Class": "network", "What": "System.Net.Sockets.TcpClient::.ctor", "Where": "A::Run",
+            "Context": None, "File": "1.6/Assemblies/Foo.dll"}
+    scanner.by_version = {"h1": [sock], "h2": [sock]}
+    day = 86400
+
+    store.enqueue(item("h1", 10 * day + 3 * day, created=10 * day), "new", 1000)
+    msg = run_one(cfg, store, fetcher, scanner, 1001)
+    assert "baseline" in msg and "gain 1" in msg
+    ev = store.db.execute("SELECT kind, detail FROM events").fetchall()
+    assert [e["kind"] for e in ev] == ["gain"]
+    assert json.loads(ev[0]["detail"])["keys"] == ["network|System.Net.Sockets.TcpClient"]
+    assert json.loads(store.db.execute("SELECT meta FROM versions WHERE hcontent='h1'").fetchone()["meta"])["new_item"]
+
+    # The same code as the first version rim-sentinel sees of an item published 8 days before.
+    store.db.execute("DELETE FROM versions")
+    store.db.execute("DELETE FROM events")
+    store.db.commit()
+    store.enqueue(item("h2", 10 * day + 8 * day, created=10 * day), "new", 2000)
+    msg = run_one(cfg, store, fetcher, scanner, 2001)
+    assert "baseline" in msg and "no change" in msg
+    assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0

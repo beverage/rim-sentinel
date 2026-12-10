@@ -131,3 +131,25 @@ def test_samples_name_method_strings_and_file():
     s = profile.samples(fs, ["network|System.Net.WebClient"])
     assert s == {"network|System.Net.WebClient": [
         "System.Net.WebClient::DownloadData @ X::Y | http://a | b (1.6/Assemblies/A.dll)"]}
+
+
+def test_a_fresh_items_first_version_reports_review_keys_too():
+    cur = profile.build([f("review", "network", "System.Net.Sockets.TcpClient::.ctor"),
+                         f("alert", "mining", "mining.subscribe"),
+                         f("note", "url", "example.org")], ["a.dll"])
+    old = profile.diff(None, cur)
+    assert old["alert"] == ["mining|mining.subscribe"] and old["review"] == [] and old["hosts"] == []
+    new = profile.diff(None, cur, new_item=True)
+    assert new["baseline"] and new["review"] == ["network|System.Net.Sockets.TcpClient"]
+    assert new["hosts"] == [] and new["new_asm"] == [] and not new["first_code"]
+    assert profile.events(new) == [("alert", ["mining|mining.subscribe"]),
+                                   ("gain", ["network|System.Net.Sockets.TcpClient"])]
+
+
+def test_fresh_is_publication_to_upload_within_seven_days():
+    day = 86400
+    assert profile.fresh(100 * day, 100 * day)
+    assert profile.fresh(100 * day, 107 * day)
+    assert not profile.fresh(100 * day, 107 * day + 1)
+    assert not profile.fresh(100 * day, 99 * day)      # uploaded before publication: clocks disagree
+    assert not profile.fresh(None, 100 * day) and not profile.fresh(100 * day, None) and not profile.fresh(0, 5)

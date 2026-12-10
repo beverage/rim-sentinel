@@ -62,6 +62,24 @@ def test_gain_alert_first_quiet_carried():
     assert console.build_entry(carried, prev)["level"] == "carried"
 
 
+def test_a_fresh_items_first_version_is_a_gain_and_an_old_ones_is_first():
+    caps = {"network|System.Net.Sockets.TcpClient": "review"}
+    fresh = version(caps=caps, up="2026-12-09T10:00:00+00:00")
+    fresh["items"] = {"title": "A mod", "created_at": "2026-12-06T02:00:00+00:00"}
+    e = console.build_entry(fresh, None)
+    assert e["new_item"] and e["level"] == "gain" and e["events"] == [["gain", ["network|System.Net.Sockets.TcpClient"]]]
+    old = {**fresh, "items": {"title": "A mod", "created_at": "2026-11-01T00:00:00+00:00"}}
+    e = console.build_entry(old, None)
+    assert not e["new_item"] and e["level"] == "first" and e["events"] == []
+    unknown = {**fresh, "items": {"title": "A mod"}}
+    assert console.build_entry(unknown, None)["level"] == "first"
+    # A later version of a fresh item is compared with its previous version as before.
+    later = version(h="b", up="2026-12-09T11:00:00+00:00", caps=caps)
+    later["items"] = fresh["items"]
+    e = console.build_entry(later, fresh)
+    assert not e["new_item"] and e["level"] == "quiet"
+
+
 def test_size_shows_once_the_schema_has_it():
     assert console.build_entry(version(), None)["size"] is None
     assert console.build_entry({**version(), "file_size": 620_345_123}, None)["size"] == 620_345_123

@@ -30,6 +30,7 @@ const CLASS_NAME = {
   "bundled-interpreter": "Bundled interpreter",
   "script-file": "Script files",
   "shell-string": "Shell strings",
+  mining: "Mining strings",
 };
 const EVENT_LABEL = {
   alert: "alert",
@@ -179,10 +180,10 @@ function summary(e) {
   if (assemblies) more.push(`${assemblies} new assembl${assemblies === 1 ? "y" : "ies"}`);
   if (firstCode) more.push("its first code");
   if (!alerts.size && !more.length) return null;
-  const who = e.prev ? "This version" : "This first version seen";
-  const flagged = `${alerts.size === 1 ? "an alert" : "alerts"} for ${listWords([...alerts])}`;
-  if (!alerts.size) return `${who} gained ${listWords(more)}.`;
+  const who = e.prev ? "This version" : e.new_item ? "This newly published mod" : "This first version seen";
   const verb = e.prev ? "gained" : "carries";
+  const flagged = `${alerts.size === 1 ? "an alert" : "alerts"} for ${listWords([...alerts])}`;
+  if (!alerts.size) return `${who} ${verb} ${listWords(more)}.`;
   return `${who} ${verb} ${flagged}${more.length ? `, plus ${listWords(more)}` : ""}.`;
 }
 
@@ -427,7 +428,9 @@ function openWindow(e) {
   body.append(meta(e));
   if (e.events.length) {
     const sec = el("section");
-    sec.append(el("h3", null, e.prev ? "Gained since the previous version" : "Alerts in the first version seen"));
+    const heading = e.prev ? "Gained since the previous version"
+      : e.new_item ? "Found in a newly published mod" : "Alerts in the first version seen";
+    sec.append(el("h3", null, heading));
     const ul = gainedChips(e);
     ul.classList.add("chips-col");
     sec.append(ul);
@@ -476,7 +479,9 @@ function details(e) {
 
   const prev = e.prev
     ? `${e.prev.hcontent}, uploaded ${full(parseTime(e.prev.uploaded_at))}`
-    : "none in the database: this is the first version seen, so only alerts count";
+    : e.new_item
+      ? "none: Steam published this mod at most 7 days before this upload, so its review findings count as well as its alerts"
+      : "none in the database: this is the first version seen, so only alerts count";
   add("Compared with", prev);
   add("Scan", `${e.scan === "carried" ? "carried over (no code file changed)" : "scanned"} under rules ${e.rules}, ${full(parseTime(e.scanned_at))}`);
   add("Version", `${e.hcontent}, uploaded ${full(parseTime(e.uploaded_at))}`);

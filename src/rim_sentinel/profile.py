@@ -2,7 +2,9 @@
 
 Honest mods use the network, load assemblies and call native code, so a finding alone is
 noise (the 2026-12-09 baseline put 97 of 438 mods in review). The signal is a change: an
-update that reaches for something its last version did not.
+update that reaches for something its last version did not. A mod Steam published days ago
+has no last version to change from, and a malicious one is often uploaded new, so the first
+version of a fresh item reports its review keys as well.
 
 Keys are coarse on purpose, so an ordinary update reads as no change:
   - calls by type, not member: `network|System.Net.Http.HttpClient`
@@ -20,7 +22,7 @@ from pathlib import PurePosixPath
 # The rule set keys come from (key_of here and the scanner's classes); change this when either
 # changes. A profile records the rule set it was made under, and one without a record was made
 # under FIRST_RULES.
-RULES = "2026-12-10c"
+RULES = "2026-12-10d"
 FIRST_RULES = "2026-12-09"
 # Review-tier key classes and the rule set that introduced them. A profile made before a class
 # existed could not hold its keys, so they are not counted as gained against it. Alert classes
@@ -30,6 +32,10 @@ FIRST_RULES = "2026-12-09"
 SINCE = {"network-upload": "2026-12-09b", "file-upload": "2026-12-09b", "archive": "2026-12-10c"}
 RANK = {"note": 0, "review": 1, "alert": 2}
 FILE_CLASSES = {"disguised-binary", "native-binary", "script-file", "archive", "backup-binary", "bundled-interpreter"}
+# A first version is fresh when Steam published its item at most this long before the upload:
+# new to the Workshop, not just new to rim-sentinel (an item it meets after a reboot, or one
+# that had no update since the watch began).
+FRESH_S = 7 * 86400
 SUFFIX = re.compile(r" \((?:shell command in the same method|referenced, no call found)\)$")
 
 
@@ -87,8 +93,15 @@ def unseen_by(key, rules):
     return SINCE.get(key.split("|", 1)[0], "") > rules
 
 
-def diff(prev, cur):
-    """What cur gained over prev. With no prev this is a baseline: only alerts count."""
+def fresh(created, uploaded):
+    """Whether a version uploaded at `uploaded` came within FRESH_S of its item's publication
+    (both epoch seconds, either may be unknown)."""
+    return bool(created and uploaded) and 0 <= uploaded - created <= FRESH_S
+
+
+def diff(prev, cur, new_item=False):
+    """What cur gained over prev. With no prev this is a baseline: only alerts count, and review
+    keys too when the item is fresh (new_item)."""
     pk = prev["keys"] if prev else {}
     prules = rules_of(prev) if prev else RULES
     gained = {k: t for k, t in cur["keys"].items()
@@ -99,6 +112,8 @@ def diff(prev, cur):
         "review": [], "hosts": [], "first_code": False, "new_asm": [],
     }
     if prev is None:
+        if new_item:
+            out["review"] = sorted(k for k, t in gained.items() if t == "review")
         return out
     pa, ca = set(prev["asm"]), set(cur["asm"])
     out["review"] = sorted(k for k, t in gained.items() if t == "review")

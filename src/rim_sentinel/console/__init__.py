@@ -132,12 +132,18 @@ def level(events, prev, scan):
     return "quiet"
 
 
+def epoch(s):
+    t = ts(s)
+    return int(t.timestamp()) if t else None
+
+
 def build_entry(row, prev):
     cur = {"keys": row.get("capabilities") or {}, "asm": row.get("assemblies") or [],
            "rules": row.get("rules") or profile.FIRST_RULES}
-    d = profile.diff(previous_from_remote(prev)["profile"] if prev else None, cur)
-    events = [[kind, keys] for kind, keys in profile.events(d)]
     item = row.get("items") or {}
+    new_item = prev is None and profile.fresh(epoch(item.get("created_at")), epoch(row.get("uploaded_at")))
+    d = profile.diff(previous_from_remote(prev)["profile"] if prev else None, cur, new_item)
+    events = [[kind, keys] for kind, keys in profile.events(d)]
     caps = sorted(cur["keys"].items(), key=lambda kv: (-profile.RANK.get(kv[1], 0), kv[0]))
     return {
         "key": f"{row['workshop_id']}:{row['hcontent']}",
@@ -152,7 +158,7 @@ def build_entry(row, prev):
         "code_changed": None if prev is None else prev.get("code_digest") != row.get("code_digest"),
         "prev": {"hcontent": prev["hcontent"], "uploaded_at": prev.get("uploaded_at")} if prev else None,
         "dropped": sorted(set(prev.get("capabilities") or {}) - set(cur["keys"])) if prev else [],
-        "events": events, "level": level(events, prev, row.get("scan")),
+        "new_item": new_item, "events": events, "level": level(events, prev, row.get("scan")),
     }
 
 

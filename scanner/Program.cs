@@ -751,6 +751,12 @@ static class Rules
     static readonly Regex SecretPath = new(
         @"Local Storage[\\/]leveldb|Login Data|Web Data|[\\/]Cookies\b|wallet\.dat|\bssfn|loginusers\.vdf|[\\/]\.ssh\b|\bid_rsa\b|tdata[\\/]|keychain-db|\bMetaMask\b|\bExodus[\\/]|Electrum[\\/]wallets",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Cryptocurrency mining: the stratum protocol's scheme and method names, miner programs and the
+    // big pools. None of these is in any of the 1,844 assemblies of 326 local mods (2026-12-10).
+    // RandomX, Monero's algorithm, is left out: "randomX" is a common variable name.
+    static readonly Regex Mining = new(
+        @"stratum\+(tcp|ssl|tls)://|\bmining\.(subscribe|authorize|submit|notify|set_difficulty|extranonce)\b|\bxmrig|\bcryptonight|nicehash|supportxmr|moneroocean|nanopool\.org|2miners\.com|hashvault\.pro|minexmr|unmineable|herominers|c3pool|f2pool|antpool|viabtc|slushpool|braiins",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex OddHost = new(
         @"pastebin\.com|hastebin|paste\.ee|transfer\.sh|ngrok|anonfiles|gofile\.io|catbox\.moe|\bfile\.io\b|mega\.nz|bit\.ly/|tinyurl\.com|iplogger|grabify|ipify\.org|ip-api\.com|ifconfig\.me|checkip\.",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -765,6 +771,7 @@ static class Rules
     {
         if (Exfil.IsMatch(s)) yield return ("alert", "exfil-endpoint", Exfil.Match(s).Value);
         if (SecretPath.IsMatch(s)) yield return ("alert", "secret-path", SecretPath.Match(s).Value);
+        if (Mining.Match(s) is { Success: true } mm) yield return ("alert", "mining", mm.Value.ToLowerInvariant());
         if (ShellMatch(s) is { Success: true } sm) yield return ("review", "shell-string", sm.Value);
         foreach (var (pattern, engine) in HostNames)
             if (pattern.Match(s) is { Success: true } hm) yield return ("alert", "script-host", $"{engine}: {hm.Value}");
