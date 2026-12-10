@@ -223,9 +223,15 @@ runtime's folder), or by a `site-packages` folder, and checked in two parts:
   its `python3XY.dll` carries (python.org writes it into the version resource). That is the
   build PyInstaller copies and Python's own embeddable package is. Names are matched without
   regard to case, as Windows matches them (`VCRUNTIME140.dll` is the package's
-  `vcruntime140.dll`). What a PyInstaller app adds is listed, since no upstream archive holds it:
-  its `base_library.zip`, and the Windows C runtime files (`ucrtbase.dll`, `api-ms-win-*.dll`)
-  it copies from the machine that built it.
+  `vcruntime140.dll`). A PyInstaller app's `base_library.zip` is listed, since no upstream
+  archive holds it;
+- the Universal C Runtime beside a Windows interpreter (`ucrtbase.dll` and its
+  `api-ms-win-*.dll` forwarders), which PyInstaller copies from the Windows SDK on the machine
+  that built the app, against Microsoft's own package of that SDK on NuGet
+  (`Microsoft.Windows.SDK.CPP`, its `Redist/*/ucrt/DLLs` folder). The SDK version is the file
+  version in the mod's `ucrtbase.dll`, and the package is checked against the SHA-512 NuGet's
+  catalog publishes for it. A copy taken from a Windows install instead carries Windows' own
+  build number, which names no SDK package, so it is listed.
 
 The platform comes from the names of compiled extension modules (`.cp312-win_amd64.pyd`,
 `.cpython-312-x86_64-linux-gnu.so`). A Windows runtime with none is taken as x64, and its
@@ -234,8 +240,9 @@ package on a platform still unknown is not compared with its sdist when PyPI has
 built for named platforms, since its compiled files would all show as foreign.
 
 Each upstream archive is checked against the SHA-256 its index publishes (python.org publishes
-only an MD5 and a size for older releases, and those are checked instead), read in memory and
-never extracted; one over 300 MB, or one that unpacks to more than 4 GB, is left unchecked. Its file hashes are kept under `upstream/`
+only an MD5 and a size for older releases, and those are checked instead; NuGet publishes a
+SHA-512), read in memory and never extracted; the SDK package is about 150 MB, read once per SDK
+version; one over 300 MB, or one that unpacks to more than 4 GB, is left unchecked. Its file hashes are kept under `upstream/`
 in the data folder, so checking the same packages again downloads nothing. The result is
 printed and kept in `bundles/ITEM_MANIFEST.json`. Three lists in it are what to read: files that
 differ from upstream; startup files no upstream archive put there (`*.pth`, the embeddable
@@ -268,8 +275,9 @@ Without `--manifest`, the command logs in to Steam once for the manifest and hol
 while it downloads upstream archives, which for a large bundle takes minutes; a timer run that
 starts meanwhile does nothing. `--bytecode` costs one more login and also holds the lock. Only a
 Windows interpreter can be checked so far. The command reads only the manifest, so it cannot
-read a `python3XY.dll`'s version, and a python.org build is compared only in a run, which has
-the download at hand; nor does the command see into zips or PyInstaller apps.
+read a `python3XY.dll`'s or `ucrtbase.dll`'s version, and a python.org build or an SDK C runtime
+is compared only in a run, which has the download at hand; nor does the command see into zips
+or PyInstaller apps.
 
 ### In each run
 

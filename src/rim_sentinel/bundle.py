@@ -14,6 +14,8 @@ releases an MD5 and a size only), and never extracted or run.
 What is left over is the point of the check: files no upstream archive put there.
 """
 
+import base64
+import binascii
 import hashlib
 import http.client
 import io
@@ -39,6 +41,14 @@ PYORG_ARCH = {"win_amd64": "amd64", "win32": "win32", "win_arm64": "arm64"}
 # field (PC/python_ver_rc.h); level 15 is a final release.
 LEVELS = {10: "a", 11: "b", 12: "rc", 15: ""}
 DLL = re.compile(r"(?i)python3\d+\.dll")
+# The Universal C Runtime a frozen app carries beside its interpreter. PyInstaller copies it from
+# the Windows SDK on the machine that built the app; Microsoft publishes that SDK on NuGet.
+UCRT = re.compile(r"(?i)ucrtbase\.dll|api-ms-win-[a-z0-9-]+\.dll")
+UCRT_BASE = "ucrtbase.dll"
+UCRT_ARCH = {"win_amd64": "x64", "win32": "x86", "win_arm64": "arm64"}
+UCRT_ENTRY = re.compile(r"c/Redist/[^/]+/ucrt/DLLs/(x64|x86|arm64)/([^/]+\.dll)", re.I)
+NUGET = "https://api.nuget.org"
+SDK_PACKAGE = "microsoft.windows.sdk.cpp"
 FIRST_PBS_BUILD = date(2019, 1, 1)
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,99}")
 # Archives are read whole into memory; a larger one is left unchecked.
@@ -314,14 +324,16 @@ class Upstream:
             raise Unreachable(f"{url.rsplit('/', 1)[-1]}: the check's time ran out first")
         return self.get(url)
 
-    def files(self, url, sha256, reader, kind, size=None, md5=None):
-        """An archive's {path: sha1}, checked against the SHA-256 its index publishes, or, for an
-        index that publishes none, against its MD5 and exact size. The MD5 guards against a
-        download cut short or swapped in transit, not against python.org itself: the index and
-        the archive come from the same host over HTTPS."""
+    def files(self, url, sha256, reader, kind, size=None, md5=None, sha512=None):
+        """An archive's {path: sha1}, checked against the SHA-256 its index publishes, or the
+        SHA-512 NuGet's catalog publishes, or, for an index that publishes neither, against its
+        MD5 and exact size. The MD5 guards against a download cut short or swapped in transit, not
+        against python.org itself: the index and the archive come from the same host over HTTPS."""
         name = url.rsplit("/", 1)[-1]
         if re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
             key, check = sha256, lambda d: hashlib.sha256(d).hexdigest() == sha256
+        elif re.fullmatch(r"[0-9a-f]{128}", sha512 or ""):
+            key, check = f"sha512-{sha512}", lambda d: hashlib.sha512(d).hexdigest() == sha512
         elif re.fullmatch(r"[0-9a-f]{32}", md5 or "") and size:
             key, check = f"md5-{md5}-{size}", lambda d: len(d) == size and hashlib.md5(d).hexdigest() == md5
         else:
@@ -336,7 +348,8 @@ class Upstream:
             raise BundleError(f"{name}: {size >> 20} MB, over the {MAX_ARCHIVE >> 20} MB cap")
         data = self.fetch(url)
         if not check(data):
-            raise BundleError(f"{name}: {'SHA-256' if key == sha256 else 'MD5 or size'} differs from what its index publishes")
+            what = "SHA-256" if key == sha256 else "SHA-512" if key.startswith("sha512-") else "MD5 or size"
+            raise BundleError(f"{name}: {what} differs from what its index publishes")
         try:
             out = reader(data)
         except BundleError as e:
@@ -379,19 +392,46 @@ class Upstream:
                                                f.get("filesize") or 0)
         return out
 
+    def sdk_package(self, version):
+        """(url, sha512 hex, size) of Microsoft's Windows SDK C++ package at an SDK version, from
+        NuGet's registration and catalog."""
+        if not re.fullmatch(r"10\.0\.\d{5}\.\d{1,5}", version):
+            raise BundleError(f"{version!r}: not a Windows SDK version")
+        try:
+            leaf = json.loads(self.fetch(f"{NUGET}/v3/registration5-semver1/{SDK_PACKAGE}/{version}.json"))
+            content, entry = leaf["packageContent"], leaf["catalogEntry"]
+            if not (content.startswith(f"{NUGET}/v3-flatcontainer/{SDK_PACKAGE}/") and entry.startswith(f"{NUGET}/v3/catalog0/")):
+                raise BundleError(f"NuGet's record of {SDK_PACKAGE} {version} points off NuGet")
+            cat = json.loads(self.fetch(entry))
+            if cat.get("id", "").lower() != SDK_PACKAGE or cat.get("version") != version \
+                    or cat.get("packageHashAlgorithm") != "SHA512":
+                raise BundleError(f"NuGet's catalog entry for {SDK_PACKAGE} {version} is not what it should be")
+            sha512 = base64.b64decode(cat["packageHash"], validate=True).hex()
+            return content, sha512, int(cat.get("packageSize") or 0)
+        except (ValueError, KeyError, TypeError, AttributeError, binascii.Error):
+            raise BundleError(f"NuGet's record of {SDK_PACKAGE} {version} is not what it should be") from None
+
     def pbs_assets(self, build):
         sums = self.fetch(f"{PBS}/{build}/SHA256SUMS").decode("utf-8", "replace")
         return dict(reversed(line.split()) for line in sums.splitlines() if len(line.split()) == 2)
 
 
-def dll_version(data):
-    """The Python version python.org's build of python3XY.dll carries in its version resource, as
-    "3.11.0" or "3.13.0rc2", or None. Other builds put other numbers there."""
+def fixed_version(data):
+    """The four numbers of the file version in a PE file's version resource, or None."""
     i = data.find(b"\xbd\x04\xef\xfe")  # VS_FIXEDFILEINFO's signature
     if i < 0 or i + 16 > len(data):
         return None
     ms, ls = int.from_bytes(data[i + 8:i + 12], "little"), int.from_bytes(data[i + 12:i + 16], "little")
-    major, minor, third = ms >> 16, ms & 0xFFFF, ls >> 16
+    return ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF
+
+
+def dll_version(data):
+    """The Python version python.org's build of python3XY.dll carries in its version resource, as
+    "3.11.0" or "3.13.0rc2", or None. Other builds put other numbers there."""
+    v = fixed_version(data)
+    if v is None:
+        return None
+    major, minor, third, _ = v
     micro, level, serial = third // 1000, third % 1000 // 10, third % 10
     if major != 3 or level not in LEVELS or (level == 15 and serial):
         return None
@@ -399,16 +439,36 @@ def dll_version(data):
 
 
 def dll_versions(root, paths):
-    """{path: version} for each python3XY.dll among paths (relative to root) that can be read."""
+    """{path: version} for each python3XY.dll among paths (relative to root) that can be read, as
+    python.org numbers it, and for each ucrtbase.dll, as its file version ("10.0.26100.4654"),
+    which is the version of the Windows SDK it came from."""
     out = {}
     for p in paths:
-        if DLL.fullmatch(p.rsplit("/", 1)[-1]):
-            try:
-                v = dll_version((root / p).read_bytes())
-            except OSError:
-                continue
-            if v:
-                out[p] = v
+        name = p.rsplit("/", 1)[-1]
+        if not (DLL.fullmatch(name) or name.lower() == UCRT_BASE):
+            continue
+        try:
+            data = (root / p).read_bytes()
+        except OSError:
+            continue
+        if DLL.fullmatch(name):
+            v = dll_version(data)
+        else:
+            v = ".".join(map(str, fixed_version(data) or ())) or None
+        if v:
+            out[p] = v
+    return out
+
+
+def ucrt_files(data):
+    """{"x64/ucrtbase.dll": sha1, ...}: the redistributable UCRT in a Windows SDK package, by
+    architecture, names in lower case. Nothing else in the package is read."""
+    out, left = {}, [MAX_UNPACKED]
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for info in z.infolist():
+            if m := UCRT_ENTRY.fullmatch(info.filename):
+                with z.open(info) as f:
+                    out[f"{m.group(1).lower()}/{m.group(2).lower()}"] = _hash_stream(f, left)
     return out
 
 
@@ -472,7 +532,8 @@ def check_interpreter(rt, index, up, build, matched, differ, versions=None):
         sha = index.get(f"{rt.root}/BUILD" if rt.root else "BUILD")
         build = build_of(sha) if sha else None
         if build is None:
-            mine = {v for p, v in (versions or {}).items() if p.rpartition("/")[0] == (rt.root or "")}
+            mine = {v for p, v in (versions or {}).items()
+                    if p.rpartition("/")[0] == (rt.root or "") and DLL.fullmatch(p.rsplit("/", 1)[-1])}
             if len(mine) == 1:
                 return check_pyorg(rt, index, up, mine.pop(), matched, differ)
             return {"status": "not checked: no python-build-standalone BUILD file, and no python.org version "
@@ -614,6 +675,49 @@ def check_package(rt, index, up, name, version, matched, differ):
     return result("checked", source=label, **compare(index, rt.site, files, label, matched, differ))
 
 
+def check_ucrt(rt, index, up, versions, matched, differ):
+    """Compare the Universal C Runtime files beside a Windows interpreter (ucrtbase.dll and its
+    api-ms-win-*.dll forwarders) with the Windows SDK release their ucrtbase.dll names, as
+    Microsoft published it on NuGet. A copy taken from a Windows install rather than the SDK
+    carries Windows' own build number, which names no SDK package, and is left to the report."""
+    if rt.root is None or rt.system != "windows":
+        return None
+    prefix = f"{rt.root}/" if rt.root else ""
+    here = {p.lower(): p for p in index if p.startswith(prefix) and "/" not in p[len(prefix):]
+            and UCRT.fullmatch(p[len(prefix):]) and p not in matched}
+    if not here:
+        return None
+    base = here.get(f"{prefix}{UCRT_BASE}".lower())
+    version = (versions or {}).get(base) if base else None
+    if version is None:
+        return {"status": "not checked: no Windows SDK version read from its ucrtbase.dll", "files": len(here)}
+    url, sha512, size = up.sdk_package(version)
+    files = up.files(url, None, ucrt_files, "ucrt", size=size, sha512=sha512)
+    want = UCRT_ARCH.get(rt.platform, "x64")
+    arches = sorted({k.split("/", 1)[0] for k in files}, key=lambda a: (a != want, a))
+    if not rt.platform_assumed:
+        arches = [a for a in arches if a == want]
+    best = None
+    for arch in arches:
+        upstream = {k.split("/", 1)[1]: v for k, v in files.items() if k.startswith(f"{arch}/")}
+        # Only what the mod ships, under its own letter case.
+        shipped = {here[k][len(prefix):]: v for n, v in upstream.items() if (k := f"{prefix}{n}".lower()) in here}
+        m, df = {}, {}
+        counts = compare(index, rt.root, shipped, f"{SDK_PACKAGE} {version} {arch}", m, df)
+        if best is None or counts["identical"] > best[1]["identical"]:
+            best = (arch, counts, m, df)
+    if best is None:
+        return {"status": f"not checked: {SDK_PACKAGE} {version} holds no {want} UCRT", "files": len(here)}
+    arch, counts, m, df = best
+    for k, v in m.items():
+        matched.setdefault(k, v)
+    for k, v in df.items():
+        if k not in matched:
+            differ.setdefault(k, v)
+    return {"status": "checked", "source": "Windows SDK", "package": f"{SDK_PACKAGE} {version}", "arch": arch,
+            "files": len(here), **counts}
+
+
 def kind_of(path, rt, index):
     name = path.rsplit("/", 1)[-1]
     if is_bytecode(path):
@@ -694,12 +798,20 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
             rt.report["interpreter"] = {"status": f"not checked: {e}", "retry": True}
         except BundleError as e:
             rt.report["interpreter"] = {"status": f"not checked: {e}"}
+        try:
+            ucrt = check_ucrt(rt, index, up, versions, matched, differ)
+        except Unreachable as e:
+            ucrt = {"status": f"not checked: {e}", "retry": True}
+        except BundleError as e:
+            ucrt = {"status": f"not checked: {e}"}
+        if ucrt is not None:
+            rt.report["ucrt"] = ucrt
         pkgs = []
         for name, version in dists(rt.site, index):
             pkgs.append(check_package(rt, index, up, name, version, matched, differ))
             log(f"  {name} {version}: {pkgs[-1]['status']}")
         differ = {k: v for k, v in differ.items() if k not in matched}  # one archive's copy is enough
-        for part in (rt.report["interpreter"], *pkgs):
+        for part in (rt.report["interpreter"], rt.report.get("ucrt", {}), *pkgs):
             diffs = part.pop("_differ", None)
             if diffs is not None:
                 part["differ"] = sum(k in differ for k in diffs)
@@ -732,7 +844,8 @@ LISTED = ("startup", "other")  # named one by one in the report
 
 def complete(rt):
     """Whether every archive this runtime's check needed was reached in time."""
-    return not rt["interpreter"].get("retry") and not any(p.get("retry") for p in rt["packages"])
+    return (not rt["interpreter"].get("retry") and not rt.get("ucrt", {}).get("retry")
+            and not any(p.get("retry") for p in rt["packages"]))
 
 
 def problems(report, index):
@@ -776,6 +889,12 @@ def render(item, hcontent, report, sizes, limit=40):
                 lines.append(f"    not compared: {failure}")
         else:
             lines.append(f"  interpreter and standard library: {it['status']}")
+        uc = rt.get("ucrt")
+        if uc and uc["status"] == "checked":
+            lines.append(f"  C runtime ({uc['files']} files): {uc['package']} {uc['arch']}: {uc['identical']} identical, "
+                         f"{uc['differ']} differ")
+        elif uc:
+            lines.append(f"  C runtime ({uc['files']} files): {uc['status']}")
         if rt["site"] is None:
             lines.append("  packages: no site-packages folder")
         else:

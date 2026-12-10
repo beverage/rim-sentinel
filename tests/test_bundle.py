@@ -603,3 +603,102 @@ def test_dll_versions_reads_only_interpreter_libraries(tmp_path):
     (tmp_path / "rt/python3.dll").write_bytes(PYORG_DLL)
     assert bundle.dll_versions(tmp_path, ["rt/python311.dll", "rt/python3.dll", "rt/missing/python312.dll"]) == {
         "rt/python311.dll": "3.11.0"}
+
+
+def ucrt_dll(version=(10, 0, 26100, 4654), body=b""):
+    """A Windows DLL whose version resource carries the given file version."""
+    a, b, c, d = version
+    return (b"MZ" + bytes(30) + b"\xbd\x04\xef\xfe" + (0x10000).to_bytes(4, "little")
+            + ((a << 16) | b).to_bytes(4, "little") + ((c << 16) | d).to_bytes(4, "little") + body)
+
+
+UCRT_FILES = {"ucrtbase.dll": ucrt_dll(body=b"ucrt"), "api-ms-win-crt-runtime-l1-1-0.dll": ucrt_dll(body=b"fwd"),
+              "api-ms-win-core-file-l1-2-0.dll": ucrt_dll(body=b"file")}
+SDK = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.26100.4654/microsoft.windows.sdk.cpp.10.0.26100.4654.nupkg"
+CATALOG = "https://api.nuget.org/v3/catalog0/data/2025.07.17.22.41.50/microsoft.windows.sdk.cpp.10.0.26100.4654.json"
+
+
+class FakeNuGet(FakePythonOrg):
+    """python.org as above, and NuGet holding Microsoft's Windows SDK C++ package of 10.0.26100.4654,
+    with the UCRT for x64 and, differing, for x86."""
+
+    def __init__(self):
+        super().__init__()
+        entries = {f"c/Redist/10.0.26100.0/ucrt/DLLs/x64/{n}": d for n, d in UCRT_FILES.items()}
+        entries |= {f"c/Redist/10.0.26100.0/ucrt/DLLs/x86/{n}": d + b" x86" for n, d in UCRT_FILES.items()}
+        entries["c/Include/10.0.26100.0/ucrt/stdio.h"] = b"not read"
+        self.sdk, self.hash = zipped(entries), None
+
+    def __call__(self, url):
+        if url == "https://api.nuget.org/v3/registration5-semver1/microsoft.windows.sdk.cpp/10.0.26100.4654.json":
+            self.calls.append(url)
+            return json.dumps({"packageContent": SDK, "catalogEntry": CATALOG}).encode()
+        if url == CATALOG:
+            self.calls.append(url)
+            digest = self.hash or hashlib.sha512(self.sdk).digest()
+            return json.dumps({"id": "Microsoft.Windows.SDK.CPP", "version": "10.0.26100.4654",
+                               "packageHashAlgorithm": "SHA512", "packageSize": len(self.sdk),
+                               "packageHash": __import__("base64").b64encode(digest).decode()}).encode()
+        if url == SDK:
+            self.calls.append(url)
+            return self.sdk
+        if "registration5-semver1" in url:
+            raise bundle.NotFound(f"{url}: HTTP 404")
+        return super().__call__(url)
+
+
+def ucrt_app(**changed):
+    """frozen_app() with a UCRT copied from the Windows SDK, in a folder whose name has capitals."""
+    files = {f"App/_Internal/{n}": d for n, d in UCRT_FILES.items()}
+    files |= {"App/_Internal/python311.dll": PYORG_DLL, "App/_Internal/_ssl.pyd": b"ssl",
+              "App/_Internal/base_library.zip": b"PK frozen stdlib"}
+    files.update(changed)
+    return manifest(files), files
+
+
+def versions_of(files):
+    """What dll_versions reads from these files, written out as a download would be."""
+    import pathlib
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for path, data in files.items():
+            (pathlib.Path(d) / path).parent.mkdir(parents=True, exist_ok=True)
+            (pathlib.Path(d) / path).write_bytes(data)
+        return bundle.dll_versions(pathlib.Path(d), list(files))
+
+
+def test_a_ucrt_from_the_windows_sdk_is_matched_with_microsofts_package(tmp_path):
+    up = FakeNuGet()
+    m, files = ucrt_app()
+    vs = versions_of(files)
+    assert vs["App/_Internal/ucrtbase.dll"] == "10.0.26100.4654" and vs["App/_Internal/python311.dll"] == "3.11.0"
+    (rt,) = bundle.check(m, get=up, cache=tmp_path, versions=vs)["runtimes"]
+    assert rt["interpreter"]["source"] == "python.org"           # ucrtbase's version does not stand in for Python's
+    assert (rt["ucrt"]["status"], rt["ucrt"]["arch"], rt["ucrt"]["identical"], rt["ucrt"]["differ"]) == ("checked", "x64", 3, 0)
+    assert rt["unaccounted"]["other"] == ["App/_Internal/base_library.zip"]
+    assert "C runtime (3 files): microsoft.windows.sdk.cpp 10.0.26100.4654 x64: 3 identical" in bundle.render("1", "2", rt and {"runtimes": [rt], "outside": 0}, {})
+    bundle.check(m, get=up, cache=tmp_path, versions=vs)
+    assert up.calls.count(SDK) == 1                               # the second check reads the cache
+
+
+def test_a_changed_ucrt_file_differs_and_a_wrong_package_hash_is_not_trusted():
+    m, files = ucrt_app(**{"App/_Internal/api-ms-win-core-file-l1-2-0.dll": ucrt_dll(body=b"patched")})
+    (rt,) = bundle.check(m, get=FakeNuGet(), versions=versions_of(files))["runtimes"]
+    assert rt["differ"] == ["App/_Internal/api-ms-win-core-file-l1-2-0.dll"] and rt["ucrt"]["identical"] == 2
+    up = FakeNuGet()
+    up.hash = bytes(64)
+    m, files = ucrt_app()
+    (rt,) = bundle.check(m, get=up, versions=versions_of(files))["runtimes"]
+    assert "SHA-512 differs" in rt["ucrt"]["status"]
+    assert len(rt["unaccounted"]["other"]) == 4                  # the three UCRT files are named, unchecked
+
+
+def test_a_ucrt_copied_from_windows_names_no_sdk_and_is_left_to_the_report():
+    # Windows' own copies carry its build number, which no SDK package is published under.
+    m, files = ucrt_app(**{"App/_Internal/ucrtbase.dll": ucrt_dll((10, 0, 26100, 4652), b"from System32")})
+    (rt,) = bundle.check(m, get=FakeNuGet(), versions=versions_of(files))["runtimes"]
+    assert rt["ucrt"]["status"].startswith("not checked:") and "404" in rt["ucrt"]["status"]
+    assert "App/_Internal/ucrtbase.dll" in rt["unaccounted"]["other"]
+    m, files = ucrt_app()
+    (rt,) = bundle.check(m, get=FakeNuGet(), versions={})["runtimes"]
+    assert rt["ucrt"]["status"] == "not checked: no Windows SDK version read from its ucrtbase.dll"
