@@ -36,6 +36,7 @@ def test_script_hosts_are_keyed_by_engine():
 def test_notes_other_than_urls_are_left_out():
     assert profile.key_of(f("note", "emit", "System.Reflection.Emit.OpCodes::Call")) is None
     assert profile.key_of(f("note", "steam", "Steamworks.SteamUGC::GetItemState")) is None
+    assert profile.key_of(f("note", "open-url", "System.Diagnostics.Process::Start (web address)")) is None
 
 
 def test_highest_tier_wins():

@@ -1,8 +1,8 @@
 from rim_sentinel import cli
 
 
-def f(cls, what, tier="alert"):
-    return {"Tier": tier, "Class": cls, "What": what}
+def f(cls, what, tier="alert", where=None):
+    return {"Tier": tier, "Class": cls, "What": what, "Where": where}
 
 
 def complete():
@@ -10,7 +10,7 @@ def complete():
     for e in cli.CANARY_ENGINES:
         out += [f("script-host", f"{e}: A.B::Run"), f("script-host", f"{e}: defines A.B"),
                 f("script-host", f"{e}: references A.B")]
-    return out + [f(c, w) for c, w in cli.CANARY_FINDINGS]
+    return out + [f(c, w) for c, w in cli.CANARY_FINDINGS] + [f(c, "x", where=w) for c, w in cli.CANARY_AT]
 
 
 def test_a_complete_canary_has_no_gaps():
@@ -22,6 +22,13 @@ def test_each_host_route_is_checked_per_engine():
     # though the script-host class is present.
     found = [x for x in complete() if x["What"] != "Lua: references A.B"]
     assert cli.canary_gaps(found) == ["script-host references Lua"]
+
+
+def test_a_class_is_checked_where_it_must_and_must_not_be():
+    found = [x for x in complete() if x["Where"] != "ModScanCanary.NeverCalled::StartLiteral"]
+    assert cli.canary_gaps(found) == ["process at ModScanCanary.NeverCalled::StartLiteral"]
+    found = complete() + [f("process", "System.Diagnostics.Process::Start", where="ModScanCanary.NeverCalled::Help")]
+    assert cli.canary_gaps(found) == ["process wrongly at ModScanCanary.NeverCalled::Help"]
 
 
 def test_a_route_inside_a_tripped_class_is_checked():

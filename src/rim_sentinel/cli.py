@@ -49,6 +49,17 @@ CANARY_FINDINGS = {
     ("shell-string", "iex"),
     ("process", "Microsoft.VisualBasic.Interaction::Shell (shell command in the same method)"),
 }
+# Methods where a class must and must not be found: (class, method).
+CANARY_AT = {
+    ("open-url", "ModScanCanary.NeverCalled::Help"),
+    ("process", "ModScanCanary.NeverCalled::HelpAndMore"),
+    ("process", "ModScanCanary.NeverCalled::StartLiteral"),
+    ("process", "ModScanCanary.NeverCalled::LogThenStart"),
+    ("process", "ModScanCanary.NeverCalled::UrlAsArgument"),
+    ("process", "ModScanCanary.NeverCalled::EitherOr"),
+    ("process", "ModScanCanary.NeverCalled::OrElse"),
+}
+CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help")}
 HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
                ("references", lambda w: ": references " in w))
 
@@ -95,7 +106,7 @@ def selftest(cfg):
 
 
 def canary_gaps(findings):
-    """What the canary should have tripped and did not: alert classes, host routes, single findings."""
+    """What the canary should have tripped and did not, and what it tripped where it should not."""
     alerts = {f["Class"] for f in findings if f["Tier"] == "alert"}
     missing = [f"alert {c}" for c in sorted(CANARY_ALERTS - alerts)]
     hosts = [f["What"] for f in findings if f["Class"] == "script-host"]
@@ -103,7 +114,10 @@ def canary_gaps(findings):
         engines = {w.split(":", 1)[0] for w in hosts if picks(w)}
         missing += [f"script-host {route} {e}" for e in sorted(CANARY_ENGINES - engines)]
     have = {(f["Class"], f["What"]) for f in findings}
-    return missing + [f"{c} {w}" for c, w in sorted(CANARY_FINDINGS - have)]
+    missing += [f"{c} {w}" for c, w in sorted(CANARY_FINDINGS - have)]
+    at = {(f["Class"], f.get("Where")) for f in findings}
+    missing += [f"{c} at {w}" for c, w in sorted(CANARY_AT - at)]
+    return missing + [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]
 
 
 def poll(cfg, store, since_hours=2.0, margin=3600, now=None):

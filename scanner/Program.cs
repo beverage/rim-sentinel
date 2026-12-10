@@ -338,28 +338,45 @@ static class AssemblyScan
             }
             if (m.RelativeVirtualAddress == 0) continue;
 
-            var calls = new List<EntityHandle>();
+            // arg: a string loaded just before a call; at: the call's offset
+            var calls = new List<(EntityHandle h, string arg, int at)>();
             var strings = new List<string>();
+            var targets = new HashSet<int>();  // offsets that a branch or switch jumps to
             try
             {
                 var il = pe.GetMethodBody(m.RelativeVirtualAddress).GetILReader();
+                string loaded = null;  // the string the previous instruction loaded, if it was ldstr
                 while (il.RemainingBytes > 0)
                 {
+                    int at = il.Offset;
                     ushort code = il.ReadByte();
                     if (code == 0xFE) code = (ushort)(0xFE00 | il.ReadByte());
                     if (!Ops.TryGetValue(code, out var ot)) throw new BadImageFormatException($"opcode {code:X}");
+                    var before = loaded;
+                    loaded = null;
                     switch (ot)
                     {
                         case OperandType.InlineNone: break;
-                        case OperandType.ShortInlineBrTarget: case OperandType.ShortInlineI: case OperandType.ShortInlineVar: il.ReadByte(); break;
+                        case OperandType.ShortInlineBrTarget: { int d = il.ReadSByte(); targets.Add(il.Offset + d); break; }
+                        case OperandType.InlineBrTarget: { int d = il.ReadInt32(); targets.Add(il.Offset + d); break; }
+                        case OperandType.ShortInlineI: case OperandType.ShortInlineVar: il.ReadByte(); break;
                         case OperandType.InlineVar: il.ReadUInt16(); break;
                         case OperandType.InlineI8: case OperandType.InlineR: il.ReadInt64(); break;
-                        case OperandType.InlineSwitch: int n = il.ReadInt32(); for (int k = 0; k < n; k++) il.ReadInt32(); break;
+                        case OperandType.InlineSwitch:
+                        {
+                            // Each target is relative to the end of the whole instruction.
+                            int n = il.ReadInt32();
+                            var ds = new int[n];
+                            for (int k = 0; k < n; k++) ds[k] = il.ReadInt32();
+                            foreach (var d in ds) targets.Add(il.Offset + d);
+                            break;
+                        }
                         case OperandType.InlineString:
-                            strings.Add(md.GetUserString((UserStringHandle)MetadataTokens.Handle(il.ReadInt32())));
+                            loaded = md.GetUserString((UserStringHandle)MetadataTokens.Handle(il.ReadInt32()));
+                            strings.Add(loaded);
                             break;
                         case OperandType.InlineMethod: case OperandType.InlineField:
-                            calls.Add(MetadataTokens.EntityHandle(il.ReadInt32()));
+                            calls.Add((MetadataTokens.EntityHandle(il.ReadInt32()), code == 0x28 ? before : null, at));  // 0x28: call
                             break;
                         default: il.ReadInt32(); break;
                     }
@@ -377,13 +394,23 @@ static class AssemblyScan
             bool shell = Rules.ShellMatch(string.Join(" ", strings)).Success;
             string send = null;   // the first call in this method that sends data out
             bool reads = false;   // whether this method also reads local files
-            foreach (var h in calls)
+            foreach (var (h, arg, at) in calls)
             {
                 var target = Resolve(md, sig, h, out var refHandle);
                 if (target == null) continue;
                 calledRefs.Add(refHandle);
                 var (type, member, first) = target.Value;
                 var what = $"{Rules.StripGeneric(type)}::{member}";
+                // Process.Start(string) handed a fixed web address and nothing else opens the
+                // browser, as Application.OpenURL does, and is a note like it. A call that a branch
+                // lands on can be reached with another string, as in `p ?? "https://..."`.
+                if (type == "System.Diagnostics.Process" && member == "Start" && first == "System.String"
+                    && ParamCount(md, sig, refHandle) == 1 && arg != null && !targets.Contains(at)
+                    && Rules.WebAddress.IsMatch(arg))
+                {
+                    Add("note", "open-url", what + " (web address)", where, Clip(arg, 100));
+                    continue;
+                }
                 foreach (var (tier, cls) in Rules.Call(type, member, first))
                 {
                     if (cls == "process" && shell) Add("alert", cls, what + " (shell command in the same method)", where, context);
@@ -513,6 +540,12 @@ static class AssemblyScan
             catch (BadImageFormatException) { }
         }
         return (type, md.GetString(mr.Name), first);
+    }
+
+    static int ParamCount(MetadataReader md, Sig sig, EntityHandle h)
+    {
+        try { return md.GetMemberReference((MemberReferenceHandle)h).DecodeMethodSignature(sig, null).ParameterTypes.Length; }
+        catch (BadImageFormatException) { return -1; }
     }
 
     static string Context(List<string> strings)
@@ -699,6 +732,10 @@ static class Rules
         @"|\bpython[\d.]*w?(\.exe)?\s+-[cm]\b|\bpython[\d.]*w?\.exe\b|\bnode(\.exe)?\s+-e\b|\bnode\.exe\b|\bjavaw?(\.exe)?\s+-jar\b|\bjavaw?\.exe\b" +
         @"|\bperl(\.exe)?\s+-e\b|\bruby(\.exe)?\s+-e\b|\bphp(\.exe)?\s+-r\b|\b[cw]script(\.exe)?\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // An http(s) address made only of the characters a URL may hold. Opening one hands it to the
+    // browser, never to a shell, and with no space or quote it can carry no second argument.
+    public static readonly Regex WebAddress = new(
+        @"^https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][A-Za-z0-9\-._~!$&()*+,;=:@%/?#]*)?\z", RegexOptions.Compiled);
     // PowerShell run in-process takes no powershell.exe: what gives it away is the cmdlets. Tried
     // only when Shell finds nothing, so a string matching both reports Shell's match, the text
     // its shell-string key is made from.

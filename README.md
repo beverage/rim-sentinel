@@ -39,7 +39,8 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    counted as gained against a version scanned before it existed.
    A version raises:
    - an **alert** for an alert-tier key it gained, or holds on first sight: any process call
-     (starting, killing or listing processes, directly or through P/Invoke), a bundled
+     (starting, killing or listing processes, directly or through P/Invoke) other than opening a
+     fixed web address, a bundled
      interpreter (Python, Node.js, Java, Perl, Ruby, PHP) or script host library, a script host
      run in the game's own process (PowerShell, IronPython, IronRuby, JavaScript, ClearScript,
      JScript.NET, Lua, Python through pythonnet, C# scripting), whether the code calls it,
@@ -301,7 +302,10 @@ itself; it listens on loopback only and answers only requests addressed to local
   VBScript in-process (`MSScriptControl.ScriptControl`), and creating one is not an alert: the
   name `WScript` is a shell string, for review, and `MSScriptControl` is not flagged.
 - `Application.OpenURL` is a note, not a process call, though a file path passed to it opens
-  through the OS.
+  through the OS. So is `Process.Start` given only a fixed `http` or `https` address, loaded by
+  the instruction just before the call, with no branch landing on the call: that opens the
+  browser the same way. An address built at run time, read from a field, followed by anything
+  else, or chosen on one path of a branch (`p ?? "https://..."`) is a process call.
 - Renaming alone does not trip the obfuscation check: obfuscators are found by the marker types
   they leave.
 - Steam limits logins per address. A version costs one or two anonymous logins, spaced

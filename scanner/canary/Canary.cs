@@ -44,6 +44,19 @@ namespace ModScanCanary
         // process, with an interpreter in the same method
         static void RunPython() => Process.Start("python.exe", "-c \"print('canary')\"");
 
+        // open-url, not process: a fixed web address passed straight to Process.Start
+        static void Help() => Process.Start("https://example.org/canary-help?page=1&lang=en");
+
+        // process: a fixed address followed by more, and a fixed program
+        static void HelpAndMore() => Process.Start("https://example.org/canary calc.exe");
+        static void StartLiteral() => Process.Start("canary.exe");
+        // process: a web address loaded earlier in the method, or passed as a program's argument
+        static void LogThenStart(string p) { Console.WriteLine("https://example.org/canary-docs"); Process.Start(p); }
+        static void UrlAsArgument() => Process.Start("canary.exe", "https://example.org/canary-arg");
+        // process: a web address on one path to the call, a caller's string on the other
+        static void EitherOr(bool b, string p) => Process.Start(b ? "https://example.org/canary-either" : p);
+        static void OrElse(string p) => Process.Start(p ?? "https://example.org/canary-or-else");
+
         // process through Visual Basic's Shell (the runtime 1.7 ships has it)
         static void VbShell() => Microsoft.VisualBasic.Interaction.Shell("cmd.exe /c echo canary");
 
