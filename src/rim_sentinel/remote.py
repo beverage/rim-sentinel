@@ -7,6 +7,7 @@ header and the schema on the Accept-Profile and Content-Profile headers.
 """
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,20 +18,33 @@ from . import profile
 UPSERT = "resolution=merge-duplicates,return=minimal"
 NO_SIZE_COLUMN = ("the file_size column is missing: run sql/mods-schema.sql's "
                   "`alter table mods.versions add column` line in the SQL editor")
+NO_NAMESPACES_COLUMN = ("the namespaces column is missing: run sql/mods-schema.sql's `alter table mods.versions "
+                        "add column if not exists namespaces` line and its index in the SQL editor")
+# What a packageId or namespace may hold to go into a filter unquoted: RimWorld's packageIds are
+# letters, digits, dots and underscores, and so are ordinary namespaces.
+PLAIN = re.compile(r"^[A-Za-z0-9_.]+$")
 
 
 class RemoteError(Exception):
     pass
 
 
-def no_size_column(e):
-    """True when Supabase refused a request for want of versions.file_size (on write, PGRST204; on read, 42703)."""
+def missing_column(e, column):
+    """True when Supabase refused a request for want of a versions column (on write, PGRST204; on read, 42703)."""
     text = str(e)
-    return "file_size" in text and ("PGRST204" in text or "42703" in text)
+    return column in text and ("PGRST204" in text or "42703" in text)
+
+
+def no_size_column(e):
+    return missing_column(e, "file_size")
 
 
 def iso(ts):
     return datetime.fromtimestamp(int(ts), UTC).isoformat() if ts else None
+
+
+def epoch(s):
+    return int(datetime.fromisoformat(s).timestamp()) if s else None
 
 
 class Remote:
@@ -86,7 +100,37 @@ class Remote:
             except RemoteError as e:
                 if no_size_column(e):
                     raise RemoteError(NO_SIZE_COLUMN) from None
+                if missing_column(e, "namespaces"):
+                    raise RemoteError(NO_NAMESPACES_COLUMN) from None
                 raise
+
+    def sharing(self, package_ids, namespaces, limit=5000):
+        """Versions whose packageId is one of package_ids or that define any of namespaces, as rows
+        for repost.merge. Values a filter could not hold unquoted are left out of the query."""
+        conds = []
+        pids = sorted({p for p in package_ids or () if p and PLAIN.match(p)})
+        if pids:
+            conds.append(f"package_id.in.({','.join(pids)})")
+        plain = sorted({n for n in namespaces or () if PLAIN.match(n)})
+        if plain:
+            conds.append("namespaces.ov.{" + ",".join(plain) + "}")
+        if not conds:
+            return []
+        q = urllib.parse.urlencode({"select": "workshop_id,package_id,namespaces,items(title,creator,created_at)",
+                                    "or": f"({','.join(conds)})", "limit": str(limit)}, safe="(),{}")
+        try:
+            rows = json.loads(self.request("GET", f"/rest/v1/versions?{q}") or b"[]")
+        except RemoteError as e:
+            if missing_column(e, "namespaces"):
+                raise RemoteError(NO_NAMESPACES_COLUMN) from None
+            raise
+        out = []
+        for r in rows:
+            it = r.get("items") or {}
+            out.append({"id": str(r["workshop_id"]), "title": it.get("title"), "creator": it.get("creator"),
+                        "created": epoch(it.get("created_at")), "package_id": r.get("package_id"),
+                        "ns": r.get("namespaces") or []})
+        return out
 
     def sizeless(self, page=1000):
         """Every version with no file_size, as (workshop_id, hcontent) pairs."""
@@ -150,6 +194,7 @@ def version_payload(v):
         "files": meta.get("files"), "file_size": v["file_size"] or None,
         "code_files": meta.get("code"), "code_digest": meta.get("code_digest"),
         "capabilities": prof.get("keys") or {}, "assemblies": prof.get("asm") or [],
+        "namespaces": prof.get("ns") or [],
         "scan": v["status"], "rules": profile.rules_of(prof), "scanned_at": iso(v["done"]),
     }
 

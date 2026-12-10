@@ -73,15 +73,18 @@ def assemblies(paths):
 
 
 def build(findings, asm):
-    keys = {}
+    keys, ns = {}, set()
     for f in findings:
+        if f.get("Class") == "namespace" and f.get("What"):
+            ns.add(f["What"])
+            continue
         k = key_of(f)
         if k is None:
             continue
         t = f["Tier"]
         if RANK[t] > RANK.get(keys.get(k), -1):
             keys[k] = t
-    return {"keys": keys, "asm": sorted(asm), "rules": RULES}
+    return {"keys": keys, "asm": sorted(asm), "ns": sorted(ns), "rules": RULES}
 
 
 def rules_of(prof):

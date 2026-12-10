@@ -57,6 +57,7 @@ CANARY_FINDINGS = {
     ("shell-string", "iex"),
     ("process", "Microsoft.VisualBasic.Interaction::Shell (shell command in the same method)"),
     ("archive", "entry path leaves the archive"),
+    ("namespace", "ModScanCanary"),   # the repost check's namespaces
 }
 # Methods where a class must and must not be found: (class, method).
 CANARY_AT = {

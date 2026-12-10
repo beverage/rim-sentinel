@@ -45,17 +45,20 @@ create table if not exists mods.versions (
   code_digest        text,               -- sha256 over the code files' paths and SHA-1s
   capabilities       jsonb,              -- {"network|System.Net.Http.HttpClient": "review", ...}
   assemblies         text[],             -- .dll and .exe file names, lower case
+  namespaces         text[],             -- namespaces its assemblies define types in, known libraries' left out
   scan               text,               -- scanned | carried (no code file changed since the last version)
   rules              text,               -- rim-sentinel's capability rules the keys follow
   scanned_at         timestamptz,
   primary key (workshop_id, hcontent)
 );
 
--- A schema made before file_size existed gains it here.
+-- A schema made before file_size or namespaces existed gains them here.
 alter table mods.versions add column if not exists file_size bigint;
+alter table mods.versions add column if not exists namespaces text[];
 
 create index if not exists versions_package_id on mods.versions (package_id);
 create index if not exists versions_newest on mods.versions (workshop_id, uploaded_at desc);
+create index if not exists versions_namespaces on mods.versions using gin (namespaces);
 
 -- packages: every item that declares a packageId, from that item's newest version declaring it.
 -- Continuations and re-uploads share packageIds, so one packageId can have several items.

@@ -8,7 +8,11 @@ from .pipeline import BUNDLE_TRIES, LINK, utc
 SECTIONS = [
     ("alert", "Alerts", "Alert-tier capabilities a version gained (or carried on first sight)."),
     ("first-code", "First assembly in an update", "The last version shipped no .dll or .exe; this one does."),
-    ("gain", "Gained capabilities", "Review-tier keys the last version of the item did not have."),
+    ("gain", "Gained capabilities", ("Review-tier keys the last version of the item did not have, or the first "
+     "version of an item published days before it carried.")),
+    ("repost", "Another author's package ID or namespaces", ("A newly published item that shares its packageId or "
+     "the namespaces its code defines with an older item by another Steam account: a repost, a continuation or a "
+     "fork. Each key names the other item.")),
     ("new-host", "New URL hosts", ""),
     ("new-assembly", "New assembly names", ""),
     ("bundle", "Bundled Python", ("Files in a bundled Python that differ from upstream or that no upstream "

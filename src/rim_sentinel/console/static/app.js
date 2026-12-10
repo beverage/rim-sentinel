@@ -31,6 +31,7 @@ const CLASS_NAME = {
   "script-file": "Script files",
   "shell-string": "Shell strings",
   mining: "Mining strings",
+  package: "Package ID",
 };
 const EVENT_LABEL = {
   alert: "alert",
@@ -38,6 +39,7 @@ const EVENT_LABEL = {
   "new-host": "new host",
   "new-assembly": "new assembly",
   "first-code": "first code",
+  repost: "shared with",
 };
 
 const state = {
@@ -164,14 +166,28 @@ function listWords(items) {
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
+// "It shares its package ID and namespaces with Some Mod (123)": a repost event as a sentence.
+function sharedSentence(keys) {
+  const what = new Set();
+  const others = new Set();
+  for (const k of keys) {
+    const [cls, , other] = String(k).split("|");
+    what.add(cls === "package" ? "its package ID" : "namespaces");
+    if (other) others.add(other);
+  }
+  return `It shares ${listWords([...what])} with ${listWords([...others])}, another author's older mod.`;
+}
+
 function summary(e) {
   const alerts = new Set();
   const gains = new Set();
   let assemblies = 0;
   let firstCode = false;
+  let shared = null;
   for (const [kind, keys] of e.events) {
     if (kind === "new-assembly") assemblies += keys.length;
     else if (kind === "first-code") firstCode = true;
+    else if (kind === "repost") { shared = sharedSentence(keys); continue; }
     for (const k of kind === "new-assembly" ? [] : keys) {
       (kind === "alert" ? alerts : gains).add(className(splitKey(k).cls).toLowerCase());
     }
@@ -179,12 +195,13 @@ function summary(e) {
   const more = [...gains].filter((g) => !alerts.has(g));
   if (assemblies) more.push(`${assemblies} new assembl${assemblies === 1 ? "y" : "ies"}`);
   if (firstCode) more.push("its first code");
-  if (!alerts.size && !more.length) return null;
+  const tail = shared ? ` ${shared}` : "";
   const who = e.prev ? "This version" : e.new_item ? "This newly published mod" : "This first version seen";
+  if (!alerts.size && !more.length) return shared ? `${who} has no alert or review finding. ${shared}` : null;
   const verb = e.prev ? "gained" : "carries";
   const flagged = `${alerts.size === 1 ? "an alert" : "alerts"} for ${listWords([...alerts])}`;
-  if (!alerts.size) return `${who} ${verb} ${listWords(more)}.`;
-  return `${who} ${verb} ${flagged}${more.length ? `, plus ${listWords(more)}` : ""}.`;
+  if (!alerts.size) return `${who} ${verb} ${listWords(more)}.${tail}`;
+  return `${who} ${verb} ${flagged}${more.length ? `, plus ${listWords(more)}` : ""}.${tail}`;
 }
 
 // ---- data -------------------------------------------------------------------------------------
@@ -661,6 +678,11 @@ function renderStatus() {
   } else if (!s.last_ok_at) {
     tone = "wait";
     text = "loading";
+  } else if (s.warning) {
+    tone = "warn";
+    text = "repost check off";
+    banner.hidden = false;
+    banner.textContent = `Rows are live, but the ${s.warning}.`;
   } else {
     const newest = parseTime(s.newest_scan);
     const mins = newest ? (now - newest.getTime()) / 60000 : Infinity;

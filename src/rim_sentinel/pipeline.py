@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import archives, bundle, profile
+from . import archives, bundle, profile, repost
 from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
@@ -87,6 +87,23 @@ def has_about(dest):
         if d.is_dir() and d.name.lower() == "about":
             return any(f.name.lower() == "about.xml" for f in d.iterdir())
     return False
+
+
+def find_reposts(cfg, store, remote, row, package_id, namespaces):
+    """Keys for what a fresh item's first version shares with older items by other creators,
+    from local state and, when there is one, Supabase."""
+    mine = repost.own_namespaces(namespaces)
+    if not package_id and not mine:
+        return []
+    rows = store.sharing(package_id, mine)
+    if remote is not None:
+        try:
+            rows += remote.sharing([package_id], mine)
+        except RemoteError as e:
+            log(cfg, f"{row['id']} {row['hcontent']} repost check read local state only: {e}")
+    me = {"id": row["id"], "creator": row["creator"], "created": row["created"], "package_id": package_id,
+          "ns": mine}
+    return repost.matches(me, repost.merge(rows))
 
 
 def find_previous(cfg, store, remote, item_id, h, time_updated):
@@ -198,6 +215,10 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
         new_item = prev is None and profile.fresh(row["created"], row["time_updated"])
         d = profile.diff(prev["profile"] if prev else None, cur, new_item)
         evs = profile.events(d)
+        if new_item:
+            shared = find_reposts(cfg, store, remote, row, meta["about"].get("package_id"), cur["ns"])
+            if shared:
+                evs.append(("repost", shared))
         meta["baseline"] = d["baseline"]
         if new_item:
             meta["new_item"] = True

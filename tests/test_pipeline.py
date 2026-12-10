@@ -643,6 +643,40 @@ def test_a_fresh_item_reports_review_keys_on_its_first_version_and_an_old_one_do
     assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
+def test_a_fresh_item_carrying_an_older_items_package_id_and_namespaces_is_a_repost(env):
+    cfg, store, fetcher, scanner = env
+    day = 86400
+    dll = ("1.6/Assemblies/Mod.dll", 4096, "a" * 40)
+    about = ("About/About.xml", 100, "x" * 40)
+    fetcher.versions = {"o1": [dll, about], "r1": [dll, about], "s1": [dll, about]}
+    fetcher.content = {"About/About.xml": b"<ModMetaData><name>Orig</name><packageId>Orig.Mod</packageId></ModMetaData>"}
+    ns = [{"Tier": "note", "Class": "namespace", "What": n, "Where": None, "Context": None,
+           "File": "1.6/Assemblies/Mod.dll"} for n in ("OrigMod", "HarmonyLib")]
+    scanner.by_version = {"o1": ns, "r1": ns, "s1": ns}
+
+    def mod(i, h, creator, created, t):
+        return {"id": i, "hcontent": h, "title": f"Mod {i}", "creator": creator, "time_created": created,
+                "time_updated": t, "file_size": 10, "subs": 5, "file_type": 0, "banned": False, "consumer_appid": 294100}
+
+    store.enqueue(mod("7", "o1", "author", 10 * day, 11 * day), "new", 1000)       # the original, long ago
+    assert "baseline" in run_one(cfg, store, fetcher, scanner, 1001)
+    v = json.loads(store.db.execute("SELECT profile FROM versions WHERE hcontent='o1'").fetchone()["profile"])
+    assert v["ns"] == ["HarmonyLib", "OrigMod"] and v["keys"] == {}
+
+    store.enqueue(mod("9", "r1", "thief", 100 * day, 100 * day + 60), "new", 2000)  # someone else's, published now
+    msg = run_one(cfg, store, fetcher, scanner, 2001)
+    assert "repost 2" in msg
+    ev = store.db.execute("SELECT kind, detail FROM events").fetchall()
+    assert [e["kind"] for e in ev] == ["repost"]
+    assert json.loads(ev[0]["detail"])["keys"] == ["namespace|OrigMod|Mod 7 (7)", "package|orig.mod|Mod 7 (7)"]
+    text = report.build(store, "1970-01-01")                             # events at 2001 s
+    assert "## Another author's package ID or namespaces (1)" in text and "`package|orig.mod|Mod 7 (7)`" in text
+
+    store.enqueue(mod("11", "s1", "author", 100 * day, 100 * day + 60), "new", 3000)  # the original's author again
+    assert "no change" in run_one(cfg, store, fetcher, scanner, 3001)
+    assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+
 def test_a_python_in_a_zip_is_checked_against_python_org_by_its_dlls_version(env, monkeypatch):
     from test_bundle import EMBED_URL, PYORG_DLL, FakePythonOrg
     cfg, store, fetcher, scanner = env

@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .. import config, profile
+from .. import config, profile, repost
 from ..remote import Remote, RemoteError, previous_from_remote
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -46,7 +46,9 @@ HEADERS = {
 
 # Every column, so one added later (file_size, the version's size in bytes as Steam reports it)
 # shows up here without asking for a column an older schema lacks, which PostgREST refuses.
-ROW_COLUMNS = "*,items(title,created_at)"
+ROW_COLUMNS = "*,items(title,created_at,creator)"
+# Fresh first versions whose matches one query reads (repost check).
+SHARE_CHUNK = 40
 PREV_COLUMNS = "workshop_id,hcontent,uploaded_at,scanned_at,capabilities,assemblies,rules,code_digest"
 # Rows synced late, or rescanned, can land with a scanned_at a little before the newest seen.
 OVERLAP = timedelta(minutes=15)
@@ -96,6 +98,17 @@ class Client:
             if len(page) < int(q["limit"]) or (since is None and offset >= newest):
                 return out
 
+    def sharing(self, rows):
+        """Versions that share a packageId or an own namespace with any of rows, as rows for
+        repost.merge."""
+        out = []
+        for i in range(0, len(rows), SHARE_CHUNK):
+            chunk = rows[i:i + SHARE_CHUNK]
+            pids = [r.get("package_id") for r in chunk]
+            ns = [n for r in chunk for n in repost.own_namespaces(r.get("namespaces"))]
+            out += self.remote.sharing(pids, ns)
+        return out
+
     def versions_of(self, ids):
         """Every version of these items, for picking each row's previous version."""
         out = {}
@@ -137,13 +150,24 @@ def epoch(s):
     return int(t.timestamp()) if t else None
 
 
-def build_entry(row, prev):
+def is_new_item(row, prev):
+    return prev is None and profile.fresh(epoch((row.get("items") or {}).get("created_at")), epoch(row.get("uploaded_at")))
+
+
+def build_entry(row, prev, shared=None):
+    """One feed entry. shared: rows for repost.merge, read for a fresh item's first version."""
     cur = {"keys": row.get("capabilities") or {}, "asm": row.get("assemblies") or [],
            "rules": row.get("rules") or profile.FIRST_RULES}
     item = row.get("items") or {}
-    new_item = prev is None and profile.fresh(epoch(item.get("created_at")), epoch(row.get("uploaded_at")))
+    new_item = is_new_item(row, prev)
     d = profile.diff(previous_from_remote(prev)["profile"] if prev else None, cur, new_item)
     events = [[kind, keys] for kind, keys in profile.events(d)]
+    if new_item and shared:
+        me = {"id": row["workshop_id"], "creator": item.get("creator"), "created": epoch(item.get("created_at")),
+              "package_id": row.get("package_id"), "ns": row.get("namespaces")}
+        keys = repost.matches(me, repost.merge(shared))
+        if keys:
+            events.append(["repost", keys])
     caps = sorted(cur["keys"].items(), key=lambda kv: (-profile.RANK.get(kv[1], 0), kv[0]))
     return {
         "key": f"{row['workshop_id']}:{row['hcontent']}",
@@ -219,15 +243,24 @@ class Poller:
         rows = self.client.rows(since=since) if since else self.client.rows(newest=self.backlog)
         fresh = [r for r in rows if self._changed(r)]
         prevs = self.client.versions_of({r["workshop_id"] for r in fresh}) if fresh else {}
+        picked = {id(r): pick_previous(r, prevs.get(r["workshop_id"], [])) for r in fresh}
+        first = [r for r in fresh if is_new_item(r, picked[id(r)])]
+        shared, warn = [], None
+        if first:
+            try:
+                shared = self.client.sharing(first)
+            except RemoteError as e:  # the feed goes on without the repost check; the header says why
+                warn = f"repost check is off: {e}"
+                self.log(warn)
         n = 0
         for r in sorted(fresh, key=lambda r: r["scanned_at"] or ""):
-            n += self.feed.upsert(build_entry(r, pick_previous(r, prevs.get(r["workshop_id"], []))))
+            n += self.feed.upsert(build_entry(r, picked[id(r)], shared))
         for r in rows:
             t = ts(r.get("scanned_at"))
             if t and (self.newest is None or t > self.newest):
                 self.newest = t
         items, versions = self.client.count("items", "workshop_id"), self.client.count("versions", "hcontent")
-        self.feed.set_status(last_ok_at=now_iso(), error=None, items=items, versions=versions,
+        self.feed.set_status(last_ok_at=now_iso(), error=None, warning=warn, items=items, versions=versions,
                              newest_scan=self.newest.isoformat() if self.newest else None)
         return n
 

@@ -83,7 +83,7 @@ class Store:
 
     def queued(self, limit=None, now=None, retry_after=900):
         """Queued versions, most subscribed first; one that just failed waits retry_after seconds."""
-        sql = ("SELECT v.*, i.title, i.subs, i.created FROM versions v JOIN items i USING(id) WHERE v.status='queued'"
+        sql = ("SELECT v.*, i.title, i.subs, i.created, i.creator FROM versions v JOIN items i USING(id) WHERE v.status='queued'"
                " AND (v.tries=0 OR v.done IS NULL OR v.done<=?) ORDER BY i.subs DESC, v.time_updated ASC")
         if limit:
             sql += f" LIMIT {int(limit)}"
@@ -126,6 +126,21 @@ class Store:
         return self.db.execute(
             "SELECT * FROM versions WHERE id=? AND status IN ('scanned','carried')"
             " ORDER BY time_updated DESC, done DESC LIMIT 1", (item_id,)).fetchone()
+
+    def sharing(self, package_id, namespaces):
+        """Finished versions whose packageId is package_id or that define any of namespaces, as
+        rows for repost.merge."""
+        rows = self.db.execute(
+            "SELECT v.id, v.meta, v.profile, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
+            " WHERE v.status IN ('scanned','carried') AND (json_extract(v.meta, '$.about.package_id') = ?"
+            " OR EXISTS (SELECT 1 FROM json_each(v.profile, '$.ns') WHERE value IN (SELECT value FROM json_each(?))))",
+            (package_id, json.dumps(sorted(namespaces or ())))).fetchall()
+        out = []
+        for r in rows:
+            about = (json.loads(r["meta"] or "{}").get("about") or {})
+            out.append({"id": r["id"], "title": r["title"], "creator": r["creator"], "created": r["created"],
+                        "package_id": about.get("package_id"), "ns": json.loads(r["profile"] or "{}").get("ns") or []})
+        return out
 
     def unsynced(self, limit):
         return self.db.execute(

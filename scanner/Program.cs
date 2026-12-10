@@ -524,10 +524,14 @@ static class AssemblyScan
             if (Rules.ScriptHost(type) is { } engine && hostTypes.Add((how, engine)))
                 Add("alert", "script-host", $"{engine}: {how} {type}", null, null);
         }
+        // The namespaces the assembly defines types in, for matching a mod against other items
+        // (a repost keeps its original's code). Nested types carry no namespace of their own.
+        var namespaces = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var th in md.TypeDefinitions)
         {
             var td = md.GetTypeDefinition(th);
             var n = md.GetString(td.Name);
+            if (td.GetDeclaringType().IsNil && md.GetString(td.Namespace) is { Length: > 0 } ns) namespaces.Add(ns);
             Name(n);
             var marker = Rules.ObfuscatorMarker(n);
             if (marker != null) Add("review", "obfuscation", $"type {Names.TypeDef(md, th)} ({marker})", null, null);
@@ -543,6 +547,7 @@ static class AssemblyScan
         }
         if (weird >= 5 && weird * 20 >= names)
             Add("review", "obfuscation", $"{weird} of {names} names unprintable", null, null);
+        foreach (var ns in namespaces) Add("note", "namespace", ns, null, null);
 
         return found;
     }

@@ -80,6 +80,60 @@ def test_a_fresh_items_first_version_is_a_gain_and_an_old_ones_is_first():
     assert not e["new_item"] and e["level"] == "quiet"
 
 
+def test_a_fresh_first_version_sharing_an_older_items_package_id_is_a_repost():
+    row = version(wid=9, up="2026-12-09T10:00:00+00:00")
+    row["items"] = {"title": "Copy", "created_at": "2026-12-09T09:00:00+00:00", "creator": "thief"}
+    row["package_id"], row["namespaces"] = "orig.mod", ["OrigMod", "HarmonyLib"]
+    shared = [{"id": "7", "title": "Orig", "creator": "author", "created": 1_000_000, "package_id": "orig.mod",
+               "ns": ["OrigMod"]},
+              {"id": "9", "title": "Copy", "creator": "thief", "created": None, "package_id": "orig.mod", "ns": []}]
+    e = console.build_entry(row, None, shared)
+    assert e["level"] == "gain" and e["events"] == [["repost", ["namespace|OrigMod|Orig (7)", "package|orig.mod|Orig (7)"]]]
+    # Not fresh, or not a first version: no repost check.
+    old = {**row, "items": {**row["items"], "created_at": "2026-10-01T00:00:00+00:00"}}
+    assert console.build_entry(old, None, shared)["events"] == []
+    assert console.build_entry(row, version(wid=9, h="z", up="2026-12-09T09:30:00+00:00"), shared)["events"] == []
+
+
+class SharingClient:
+    def __init__(self, fail=None):
+        self.fail, self.asked = fail, []
+
+    def rows(self, since=None, newest=None):
+        row = version(wid=9, up="2026-12-09T10:00:00+00:00")
+        row["items"] = {"title": "Copy", "created_at": "2026-12-09T09:00:00+00:00", "creator": "thief"}
+        row["package_id"], row["namespaces"] = "orig.mod", ["OrigMod"]
+        return [row]
+
+    def versions_of(self, ids):
+        return {}
+
+    def sharing(self, rows):
+        self.asked.append([r["workshop_id"] for r in rows])
+        if self.fail:
+            raise console.RemoteError(self.fail)
+        return [{"id": "7", "title": "Orig", "creator": "author", "created": 1, "package_id": "orig.mod", "ns": []}]
+
+    def count(self, table, column):
+        return 1
+
+
+def test_the_poller_checks_fresh_first_versions_and_goes_on_when_the_check_fails():
+    feed = console.Feed()
+    client = SharingClient()
+    console.Poller(client, feed).poll_once()
+    assert client.asked == [[9]]
+    (entry,) = feed.since(0)["entries"]
+    assert entry["events"] == [["repost", ["package|orig.mod|Orig (7)"]]]
+    assert feed.since(0)["status"]["warning"] is None
+
+    feed = console.Feed()
+    console.Poller(SharingClient(fail="the namespaces column is missing"), feed).poll_once()
+    out = feed.since(0)
+    assert out["entries"][0]["events"] == [] and out["status"]["error"] is None
+    assert out["status"]["warning"] == "repost check is off: the namespaces column is missing"
+
+
 def test_size_shows_once_the_schema_has_it():
     assert console.build_entry(version(), None)["size"] is None
     assert console.build_entry({**version(), "file_size": 620_345_123}, None)["size"] == 620_345_123

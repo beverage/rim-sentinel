@@ -81,7 +81,15 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
      loading assemblies from bytes, registry, and the rest of the 29 alert and review classes);
-   - **new-host** and **new-assembly** for URL hosts and assembly names it did not have.
+   - **new-host** and **new-assembly** for URL hosts and assembly names it did not have;
+   - **repost** when an item Steam published at most 7 days before this, its first version,
+     shares its packageId, or a namespace its assemblies define types in, with an older item by
+     another Steam account. A repost keeps its original's code, and a malicious one is a known
+     mod with a payload added under a new account; continuations and forks match too, so this is
+     never an alert, and each key names the other item. Namespaces of the game, of the libraries
+     mods bundle (Harmony, MonoMod, Mono.Cecil, Newtonsoft, Unity and the like) and any namespace
+     three or more other creators ship are left out. The match reads the items rim-sentinel has
+     scanned, from local state and Supabase, so a repost of a mod it never saw goes unnoticed.
 
    An item seen for the first time is a baseline: only its alerts count, unless Steam published
    the item at most 7 days before the version's upload. Then its review-tier keys raise a
@@ -302,7 +310,7 @@ a mod database built from what each upload says about itself. `sql/mods-schema.s
   version;
 - `mods.versions`: one row per upload, with its About.xml fields, file counts, size in bytes
   (`file_size`, as Steam's listing gave it when the version was queued), a digest of its code
-  files and its capability keys;
+  files, its capability keys and the namespaces its assemblies define types in;
 - `mods.packages`: a view listing every item that declares each packageId. Continuations and
   re-uploads share packageIds, so one packageId can have several items.
 
@@ -317,8 +325,9 @@ send.
 The file is safe to run again: it only adds what an older schema lacks. `file_size` came after
 the first versions were sent; `rim-sentinel sizes` fills it in for those, from local state, else
 from Steam's current record of the item, which can size only the item's current version.
+`namespaces` came later still: versions sent before it hold none until a rescan, and until it
+exists, runs and the live feed skip the repost check against Supabase and say why.
 
-## Limits
 ### A live feed of the schema
 
 ```bash
@@ -334,6 +343,7 @@ itself; it listens on loopback only and answers only requests addressed to local
 `--port`, `--backlog` (versions loaded at start, default 500) and `--env` (instead of
 `SUPABASE_ENV`) change the rest.
 
+## Limits
 
 - Files skipped by extension are never read. A payload hidden in a `.png` is found only through
   the loader that reads it, which the scan flags in the assembly that holds it. The same holds
