@@ -178,11 +178,12 @@ class FakeClient:
         self.calls = []
 
     def rows(self, since=None, newest=None):
+        # Like Supabase: the backlog by scan time, later reads by arrival (synced_at, when a row has it).
         self.calls.append(("rows", since, newest))
-        out = sorted(self.all, key=lambda r: r["scanned_at"])
         if since is None:
-            return list(reversed(out))[:newest]
-        return [r for r in out if datetime.fromisoformat(r["scanned_at"]) >= since]
+            return sorted(self.all, key=lambda r: r["scanned_at"], reverse=True)[:newest]
+        arrived = lambda r: r.get("synced_at") or r["scanned_at"]  # noqa: E731
+        return [r for r in sorted(self.all, key=arrived) if datetime.fromisoformat(arrived(r)) >= since]
 
     def dates_of(self, ids):
         self.calls.append(("dates_of", tuple(sorted(ids))))
@@ -308,6 +309,83 @@ def test_a_publication_date_that_arrives_late_makes_a_first_version_new():
     n = len(client.calls)
     p.poll_once()
     assert not {"dates_of", "rows_of"} & {c[0] for c in client.calls[n:]}
+
+
+def test_a_previous_version_that_arrives_late_rebuilds_the_newer_one():
+    b = version(h="b", up="2026-12-09T11:00:00+00:00", caps={"url|example.com": "note"})
+    other = version(wid=2, h="x", up="2026-12-09T09:00:00+00:00")
+    client, feed = FakeClient([b, other]), console.Feed()
+    p = console.Poller(client, feed)
+    p.poll_once()
+    assert feed.known("1:b")["prev"] is None and feed.known("1:b")["level"] == "first"
+    # The older upload is scanned last (a retried scan, say): it is 1:b's previous version now.
+    client.all.append(version(h="a", up="2026-12-09T10:00:00+00:00", scanned="2026-12-09T12:00:00+00:00"))
+    seq = feed.since(0)["seq"]
+    assert p.poll_once() == 2
+    e = feed.known("1:b")
+    assert e["prev"]["hcontent"] == "a" and e["level"] == "gain" and e["seq"] > seq
+    assert feed.known("1:a")["prev"] is None and feed.known("2:x")["seq"] <= seq
+    # Settled: the next version of the item rebuilds nothing else.
+    client.all.append(version(h="c", up="2026-12-09T13:00:00+00:00", caps={"url|example.com": "note"}))
+    seq, n = feed.since(0)["seq"], len(client.calls)
+    assert p.poll_once() == 1
+    assert [x["key"] for x in feed.since(seq)["entries"]] == ["1:c"]
+    assert "rows_of" not in [c[0] for c in client.calls[n:]]
+
+
+def test_a_version_synced_long_after_its_scan_still_reaches_the_feed():
+    b = {**version(h="b", up="2026-12-09T11:00:00+00:00"), "synced_at": "2026-12-09T11:05:00+00:00"}
+    client, feed = FakeClient([b]), console.Feed()
+    p = console.Poller(client, feed)
+    p.poll_once()
+    client.all.append({**version(wid=2, h="x", up="2026-12-09T12:00:00+00:00"), "synced_at": "2026-12-09T12:01:00+00:00"})
+    p.poll_once()
+    # Scanned at 10:00 but synced at 12:30, after rim-sentinel was offline: an hour and more behind
+    # the latest scan, but read by when it arrived.
+    client.all.append({**version(h="a", up="2026-12-09T10:00:00+00:00", caps={"url|example.com": "note"}),
+                       "synced_at": "2026-12-09T12:30:00+00:00"})
+    p.poll_once()
+    assert feed.known("1:a")["level"] == "first"
+    assert feed.known("1:b")["prev"]["hcontent"] == "a"
+    assert feed.since(0)["status"]["newest_scan"].startswith("2026-12-09T12:00")
+    # The next read starts from the latest arrival, not the latest scan.
+    p.poll_once()
+    since =[c for c in client.calls if c[0] == "rows"][-1][1]
+    assert since == datetime.fromisoformat("2026-12-09T12:30:00+00:00") - console.OVERLAP
+
+
+def test_supabase_reads_new_rows_by_synced_at_and_by_scan_time_without_it():
+    def client_answering(probe_error):
+        client = console.Client("https://example.supabase.co", "key")
+        asked = []
+
+        def get(path):
+            asked.append(path)
+            if "select=synced_at" in path and probe_error:
+                raise console.RemoteError(probe_error)
+            return []
+        client.get = get
+        return client, asked
+
+    since = datetime.fromisoformat("2026-12-10T12:00:00+00:00")
+    client, asked = client_answering(None)
+    client.rows(since=since)
+    client.rows(since=since)
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[-1]).query)
+    assert q["synced_at"] == [f"gte.{since.isoformat()}"] and q["order"] == ["synced_at.asc,workshop_id.asc,hcontent.asc"]
+    assert sum("select=synced_at" in a for a in asked) == 1  # probed once
+    client.rows(newest=5)
+    assert "scanned_at.desc" in urllib.parse.unquote(asked[-1])
+
+    client, asked = client_answering('Supabase HTTP 400: {"code":"42703","message":"column versions.synced_at does not exist"}')
+    client.rows(since=since)
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(asked[-1]).query)
+    assert q["scanned_at"] == [f"gte.{since.isoformat()}"] and "synced_at" not in q
+
+    client, _ = client_answering("Supabase unreachable: TimeoutError")
+    with pytest.raises(console.RemoteError):
+        client.rows(since=since)
+    assert client.arrival is None  # asked again next time
 
 
 def test_supabase_rows_of_reads_every_version_of_the_items_in_chunks():

@@ -49,16 +49,43 @@ create table if not exists mods.versions (
   scan               text,               -- scanned | carried (no code file changed since the last version)
   rules              text,               -- rim-sentinel's capability rules the keys follow
   scanned_at         timestamptz,
+  synced_at          timestamptz not null default now(), -- when this scan reached this table
   primary key (workshop_id, hcontent)
 );
 
--- A schema made before file_size or namespaces existed gains them here.
+-- A schema made before file_size, namespaces or synced_at existed gains them here. Rows already
+-- there take their scan time as synced_at.
 alter table mods.versions add column if not exists file_size bigint;
 alter table mods.versions add column if not exists namespaces text[];
+alter table mods.versions add column if not exists synced_at timestamptz;
+update mods.versions set synced_at = coalesce(scanned_at, now()) where synced_at is null;
+alter table mods.versions alter column synced_at set default now();
+alter table mods.versions alter column synced_at set not null;
+
+-- synced_at is set here, whatever the writer sends: on insert, and on an update that brings a
+-- new scan (scanned_at changes). Other updates, a size filled in or a row sent again, keep it.
+-- The live feed reads new rows by it, so a version that reaches this table long after its scan
+-- (rim-sentinel offline, Supabase unreachable) still reaches the feed; scanned_at says when the
+-- scan ran.
+create or replace function mods.touch_synced_at() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' or new.scanned_at is distinct from old.scanned_at then
+    new.synced_at := now();
+  else
+    new.synced_at := old.synced_at;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists versions_synced_at on mods.versions;
+create trigger versions_synced_at before insert or update on mods.versions
+  for each row execute function mods.touch_synced_at();
 
 create index if not exists versions_package_id on mods.versions (package_id);
 create index if not exists versions_newest on mods.versions (workshop_id, uploaded_at desc);
 create index if not exists versions_namespaces on mods.versions using gin (namespaces);
+create index if not exists versions_synced_at on mods.versions (synced_at);
 
 -- packages: every item that declares a packageId, from that item's newest version declaring it.
 -- Continuations and re-uploads share packageIds, so one packageId can have several items.
@@ -77,3 +104,6 @@ alter table mods.versions enable row level security;
 
 grant all on all tables in schema mods to service_role;
 alter default privileges in schema mods grant all on tables to service_role;
+
+-- Have the Data API see columns added above without waiting for its schema cache.
+notify pgrst, 'reload schema';

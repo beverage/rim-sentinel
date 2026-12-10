@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import config, profile, repost
-from ..remote import Remote, RemoteError, iso, previous_from_remote, version_payload
+from ..remote import Remote, RemoteError, iso, missing_column, previous_from_remote, version_payload
 from ..store import Store
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -58,7 +58,9 @@ ROW_COLUMNS = "*,items(title,created_at,creator)"
 # Fresh first versions whose matches one query reads (repost check).
 SHARE_CHUNK = 40
 PREV_COLUMNS = "workshop_id,hcontent,uploaded_at,scanned_at,capabilities,assemblies,rules,code_digest"
-# Rows synced late, or rescanned, can land with a scanned_at a little before the newest seen.
+# Each read starts this far before the latest arrival seen. Read by synced_at, a write can commit
+# after one that began later; read by scan time (a schema without synced_at), a row synced a little
+# late lands before it.
 OVERLAP = timedelta(minutes=15)
 PAGE = 500
 ID_CHUNK = 80
@@ -75,6 +77,20 @@ class Client:
 
     def __init__(self, url, key, schema="mods", timeout=30):
         self.remote = Remote(url, key, schema, timeout)
+        self.arrival = None  # the column rows(since=) reads by, found on first use
+
+    def arrival_column(self):
+        """synced_at, when the versions table has it: the time a scan reached the table, so a
+        version synced long after its scan is still read. scanned_at in a schema made before it."""
+        if self.arrival is None:
+            try:
+                self.get("/rest/v1/versions?select=synced_at&limit=1")
+                self.arrival = "synced_at"
+            except RemoteError as e:
+                if not missing_column(e, "synced_at"):
+                    raise
+                self.arrival = "scanned_at"
+        return self.arrival
 
     def check(self):
         self.remote.check()
@@ -101,12 +117,14 @@ class Client:
         return self.count("items", "workshop_id"), self.count("versions", "hcontent")
 
     def rows(self, since=None, newest=None):
-        """Versions scanned at or after `since`, oldest first; or the newest `newest` versions."""
+        """Versions that reached the table at or after `since` (see arrival_column), oldest first; or
+        the newest `newest` versions by scan time."""
+        col = self.arrival_column() if since is not None else None
         out, offset = [], 0
         while True:
             q = {"select": ROW_COLUMNS, "limit": str(PAGE), "offset": str(offset)}
             if since is not None:
-                q.update({"scanned_at": f"gte.{since.isoformat()}", "order": "scanned_at.asc,workshop_id.asc"})
+                q.update({col: f"gte.{since.isoformat()}", "order": f"{col}.asc,workshop_id.asc,hcontent.asc"})
             else:
                 q.update({"order": "scanned_at.desc,workshop_id.asc", "limit": str(min(PAGE, newest - offset))})
             page = self.get("/rest/v1/versions?" + urllib.parse.urlencode(q, safe="(),"))
@@ -325,6 +343,11 @@ class Feed:
         with self.lock:
             return self.entries.get(key)
 
+    def entries_of(self, ids):
+        """The entries of the items `ids`."""
+        with self.lock:
+            return [e for e in self.entries.values() if e["workshop_id"] in ids]
+
     def undated_firsts(self):
         """{key: workshop_id} of first versions built with no publication date for their mod."""
         with self.lock:
@@ -349,17 +372,20 @@ def now_iso():
 class Poller:
     def __init__(self, client, feed, interval=30.0, backlog=500, log=None):
         self.client, self.feed, self.interval, self.backlog = client, feed, interval, backlog
-        self.newest = None
+        # newest: the latest scan time seen, for the header. cursor: the latest arrival time seen
+        # (synced_at where the source has it, else the scan time), where the next read starts.
+        self.newest = self.cursor = None
         self.stop = threading.Event()
         self.log = log or (lambda msg: None)
         feed.set_status(interval=interval, source=getattr(client, "source", None))
 
     def poll_once(self):
         """Read what is new since the last poll and fold it into the feed. Returns rows changed."""
-        since = self.newest - OVERLAP if self.newest else None
+        since = self.cursor - OVERLAP if self.cursor else None
         rows = self.client.rows(since=since) if since else self.client.rows(newest=self.backlog)
         fresh = [r for r in rows + self._undated_again(rows) if self._changed(r)]
         prevs = self.client.versions_of({r["workshop_id"] for r in fresh}) if fresh else {}
+        fresh += self._previous_moved(fresh, prevs)
         picked = {id(r): pick_previous(r, prevs.get(r["workshop_id"], [])) for r in fresh}
         first = [r for r in fresh if is_new_item(r, picked[id(r)])]
         shared, warn = [], None
@@ -376,6 +402,9 @@ class Poller:
             t = ts(r.get("scanned_at"))
             if t and (self.newest is None or t > self.newest):
                 self.newest = t
+            a = ts(r.get("synced_at")) or t
+            if a and (self.cursor is None or a > self.cursor):
+                self.cursor = a
         items, versions = self.client.counts()
         self.feed.set_status(last_ok_at=now_iso(), error=None, warning=warn, items=items, versions=versions,
                              newest_scan=self.newest.isoformat() if self.newest else None)
@@ -394,6 +423,19 @@ class Poller:
         if not want:
             return []
         return [r for r in self.client.rows_of(set(want.values())) if f"{r['workshop_id']}:{r['hcontent']}" in want]
+
+    def _previous_moved(self, fresh, prevs):
+        """Entries the feed holds for the items in fresh, built against a previous version that is
+        no longer the one pick_previous chooses, read again to be rebuilt. A version that reaches
+        the source after a newer one of the same item (a scan retried later, say) is that newer
+        one's previous version."""
+        have = {f"{r['workshop_id']}:{r['hcontent']}" for r in fresh}
+        moved = {e["key"]: e["workshop_id"] for e in self.feed.entries_of(set(prevs))
+                 if e["key"] not in have
+                 and (pick_previous(e, prevs[e["workshop_id"]]) or {}).get("hcontent") != (e["prev"] or {}).get("hcontent")}
+        if not moved:
+            return []
+        return [r for r in self.client.rows_of(set(moved.values())) if f"{r['workshop_id']}:{r['hcontent']}" in moved]
 
     def _changed(self, r):
         old = self.feed.known(f"{r['workshop_id']}:{r['hcontent']}")

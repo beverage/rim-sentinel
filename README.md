@@ -426,7 +426,10 @@ a mod database built from what each upload says about itself. `sql/mods-schema.s
   version;
 - `mods.versions`: one row per upload, with its About.xml fields, file counts, size in bytes
   (`file_size`, as Steam's listing gave it when the version was queued), a digest of its code
-  files, its capability keys and the namespaces its assemblies define types in;
+  files, its capability keys and the namespaces its assemblies define types in, and when its
+  scan reached the table (`synced_at`, set by a trigger on insert and on a new scan). The live
+  feed reads new rows by `synced_at`, so a version sent long after its scan still reaches it;
+  without the column it reads by scan time;
 - `mods.packages`: a view listing every item that declares each packageId. Continuations and
   re-uploads share packageIds, so one packageId can have several items.
 
@@ -434,9 +437,10 @@ Only what a mod or Steam publishes goes there. Subscriber counts change constant
 out; alerts and events stay local. Row-level security is on with no policies, so only the
 secret key and project members can read it.
 
-To set it up, run the file in the project's SQL editor, then add `mods` to the Data API's
-exposed schemas and save. Until both are done, runs log why and keep every version for a later
-send.
+To set it up, run the file in the project's SQL editor, then add `mods` to the Data API's exposed
+schemas and save. The file can be run again: on a project made from an older copy it adds the
+columns and the trigger that copy lacked. Until both are done, runs log why and keep every version
+for a later send.
 
 The file is safe to run again: it only adds what an older schema lacks. `file_size` came after
 the first versions were sent; `rim-sentinel sizes` fills it in for those, from local state, else
