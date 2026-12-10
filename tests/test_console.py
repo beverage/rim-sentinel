@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 import urllib.error
 import urllib.request
@@ -7,6 +8,7 @@ from datetime import datetime
 import pytest
 
 from rim_sentinel import console, profile
+from rim_sentinel.store import Store
 
 
 def version(wid=1, h="a", up="2026-12-09T10:00:00+00:00", scanned=None, caps=None, asm=None, rules=None,
@@ -114,8 +116,8 @@ class SharingClient:
             raise console.RemoteError(self.fail)
         return [{"id": "7", "title": "Orig", "creator": "author", "created": 1, "package_id": "orig.mod", "ns": []}]
 
-    def count(self, table, column):
-        return 1
+    def counts(self):
+        return 1, 1
 
 
 def test_the_poller_checks_fresh_first_versions_and_goes_on_when_the_check_fails():
@@ -178,8 +180,8 @@ class FakeClient:
                 out.setdefault(r["workshop_id"], []).append(r)
         return out
 
-    def count(self, table, column):
-        return len({r["workshop_id"] for r in self.all}) if table == "items" else len(self.all)
+    def counts(self):
+        return len({r["workshop_id"] for r in self.all}), len(self.all)
 
 
 def test_poller_reads_backlog_then_only_overlap():
@@ -242,3 +244,153 @@ def test_server_serves_feed_and_page_and_refuses_other_hosts(served):
     with pytest.raises(urllib.error.HTTPError) as e:
         get(served, "/../config.py")
     assert e.value.code == 404
+
+
+# The feed read from the scanner's state file, for running without Supabase.
+
+T0 = 1_765_270_800  # 2025-12-09T09:00:00Z
+
+
+def finish(store, wid, h, up, done, keys=None, asm=None, ns=None, package_id="a.mod", status="scanned",
+           title="A mod", creator="c1", created=None, digest="d1"):
+    store.enqueue({"id": str(wid), "title": title, "creator": creator, "subs": 1, "time_created": created,
+                   "hcontent": h, "time_updated": up, "file_size": 100}, "update", up)
+    prof = {"keys": keys or {}, "asm": asm or [], "rules": profile.RULES, "ns": ns or []}
+    meta = {"about": {"package_id": package_id, "name": title, "about_parse": "ok"}, "code_digest": digest,
+            "files": 3, "code": 1}
+    store.finish(str(wid), h, status, prof, {}, meta, done)
+
+
+@pytest.fixture
+def state(tmp_path):
+    path = tmp_path / "state.sqlite"
+    s = Store(path)
+    finish(s, 1, "a", T0, T0 + 60, keys={"network|System.Net.WebClient": "review"}, asm=["a.dll"])
+    finish(s, 1, "b", T0 + 3600, T0 + 3700, asm=["a.dll"], digest="d2",
+           keys={"network|System.Net.WebClient": "review", "process|System.Diagnostics.Process": "alert"})
+    s.enqueue({"id": "2", "title": "Queued", "creator": "c2", "subs": 1, "hcontent": "q", "time_updated": T0,
+               "file_size": 1}, "update", T0)
+    finish(s, 3, "f", T0, T0 + 30)
+    s.fail("3", "f", "boom", T0 + 40, max_tries=1)
+    s.close()
+    return path
+
+
+def test_local_rows_are_the_rows_sync_would_send(state):
+    from rim_sentinel.remote import version_payload
+
+    client = console.LocalClient(state)
+    client.check()
+    rows = client.rows(newest=10)
+    assert [(r["workshop_id"], r["hcontent"]) for r in rows] == [(1, "b"), (1, "a")]
+    s = Store(state)
+    sent = {(v["id"], v["hcontent"]): v for v in s.unsynced(10)}
+    s.close()
+    for r in rows:
+        v = sent[(str(r["workshop_id"]), r["hcontent"])]
+        assert {k: r[k] for k in r if k != "items"} == version_payload(v)
+        assert r["items"] == {"title": "A mod", "created_at": None, "creator": "c1"}
+    since = datetime.fromisoformat("2025-12-09T09:30:00+00:00")
+    assert [r["hcontent"] for r in client.rows(since=since)] == ["b"]
+    assert client.counts() == (1, 2)
+    assert [v["hcontent"] for v in client.versions_of({1, 2, 3})[1]] == ["a", "b"]
+
+
+def test_the_poller_reads_the_state_file_like_supabase(state):
+    feed = console.Feed()
+    poller = console.Poller(console.LocalClient(state), feed)
+    poller.poll_once()
+    out = feed.since(0)
+    assert out["status"]["source"] == "local" and out["status"]["versions"] == 2
+    by = {e["key"]: e for e in out["entries"]}
+    assert by["1:b"]["level"] == "alert" and by["1:b"]["prev"]["hcontent"] == "a" and by["1:b"]["code_changed"]
+    assert by["1:a"]["level"] == "first"
+    # A version the scanner finishes later reaches the next poll.
+    s = Store(state)
+    finish(s, 1, "c", T0 + 7200, T0 + 7300, asm=["a.dll", "c.dll"], digest="d3",
+           keys={"network|System.Net.WebClient": "review", "process|System.Diagnostics.Process": "alert"})
+    s.close()
+    poller.poll_once()
+    e = feed.known("1:c")
+    assert e["prev"]["hcontent"] == "b" and e["events"] == [["new-assembly", ["c.dll"]]]
+
+
+def test_a_local_repost_check_reads_the_state_file(tmp_path):
+    path = tmp_path / "state.sqlite"
+    s = Store(path)
+    finish(s, 7, "o", T0 - 86400 * 90, T0 - 86400 * 90, ns=["OrigMod"], package_id="orig.mod", title="Orig",
+           creator="author", created=T0 - 86400 * 100)
+    finish(s, 9, "x", T0, T0 + 60, ns=["OrigMod", "HarmonyLib"], package_id="orig.mod", title="Copy",
+           creator="thief", created=T0 - 3600)
+    s.close()
+    feed = console.Feed()
+    console.Poller(console.LocalClient(path), feed).poll_once()
+    assert feed.known("9:x")["events"] == [["repost", ["namespace|OrigMod|Orig (7)", "package|orig.mod|Orig (7)"]]]
+
+
+def test_the_state_file_is_only_read(tmp_path, state):
+    missing = tmp_path / "nowhere" / "state.sqlite"
+    with pytest.raises(console.RemoteError, match="no state file"):
+        console.LocalClient(missing).check()
+    # A file that goes missing while the console runs fails that poll with the file's path.
+    with pytest.raises(console.RemoteError, match="cannot read .*state.sqlite: unable to open"):
+        console.LocalClient(missing).rows(newest=1)
+    assert not missing.parent.exists()
+    before = state.read_bytes()
+    feed = console.Feed()
+    console.Poller(console.LocalClient(state), feed).poll_once()
+    assert state.read_bytes() == before
+    r = Store.reader(state)
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        r.db.execute("DELETE FROM versions")
+    r.close()
+
+
+def test_the_console_reads_supabase_when_set_up_and_the_state_file_otherwise(tmp_path):
+    from rim_sentinel import config
+
+    cfg = config.Config(data=tmp_path, api_key=None, dotnet="dotnet", depotdownloader=tmp_path, modscan=tmp_path,
+                        known=tmp_path, canary=tmp_path, alert_cmd=None, cap_bytes=0)
+    assert isinstance(console.client_for(cfg), console.LocalClient)
+    assert console.client_for(cfg).path == tmp_path / "state.sqlite"
+    cfg.supabase_url, cfg.supabase_key = "https://x.supabase.co", "k"
+    assert isinstance(console.client_for(cfg), console.Client)
+    assert isinstance(console.client_for(cfg, local=True), console.LocalClient)
+
+
+def test_a_supabase_setting_without_the_rest_stops_rather_than_reading_the_state_file(tmp_path):
+    from rim_sentinel import config
+
+    cfg = config.Config(data=tmp_path, api_key=None, dotnet="dotnet", depotdownloader=tmp_path, modscan=tmp_path,
+                        known=tmp_path, canary=tmp_path, alert_cmd=None, cap_bytes=0,
+                        supabase_env=str(tmp_path / "typo.env"))
+    with pytest.raises(console.SettingsError, match="typo.env was read"):
+        console.client_for(cfg)
+    assert isinstance(console.client_for(cfg, local=True), console.LocalClient)
+    cfg.supabase_env, cfg.supabase_url = None, "https://x.supabase.co"
+    with pytest.raises(console.SettingsError, match="incomplete"):
+        console.client_for(cfg)
+
+
+@pytest.fixture
+def no_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIM_SENTINEL_ENV", str(tmp_path / "no-env"))
+    monkeypatch.setenv("RIM_SENTINEL_DATA", str(tmp_path / "data"))
+    for k in ("SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_ENV"):
+        monkeypatch.setenv(k, "")
+    return tmp_path / "data"
+
+
+def test_the_console_says_why_it_cannot_start(no_settings, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        console.main([])
+    assert str(e.value).startswith("No Supabase settings") and "run rim-sentinel first" in str(e.value)
+    assert not no_settings.exists()
+    with pytest.raises(SystemExit) as e:
+        console.main(["--env", str(tmp_path / "typo.env")])
+    assert str(e.value).startswith("Supabase settings are incomplete")
+    no_settings.mkdir()
+    (no_settings / "state.sqlite").write_bytes(b"not a database")
+    with pytest.raises(SystemExit) as e:
+        console.main(["--local"])
+    assert str(e.value).startswith("cannot read") and "run rim-sentinel first" not in str(e.value)

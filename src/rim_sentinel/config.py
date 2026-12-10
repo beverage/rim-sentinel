@@ -55,6 +55,7 @@ class Config:
     archive_bytes: int = 0
     supabase_url: str | None = None
     supabase_key: str | None = None
+    supabase_env: str | None = None
 
     @property
     def db(self):
@@ -97,4 +98,5 @@ def load():
         archive_bytes=int(get("ARCHIVE_MB", "64")) * 1024 * 1024,
         supabase_url=get("SUPABASE_URL") or sb.get("SUPABASE_URL") or None,
         supabase_key=get("SUPABASE_SECRET_KEY") or sb.get("SUPABASE_SECRET_KEY") or None,
+        supabase_env=get("SUPABASE_ENV") or None,
     )

@@ -331,12 +331,19 @@ function firstVisible() {
   return null;
 }
 
+// True when the server reads the scanner's state file rather than Supabase.
+function isLocal() {
+  return Boolean(state.status && state.status.source === "local");
+}
+
 function empty(total) {
   const box = el("div", "empty");
   if (!state.loaded) {
-    box.append(el("p", null, "Loading the newest scans from Supabase."));
+    box.append(el("p", null, "Loading the newest scans."));
   } else if (!total) {
-    box.append(el("p", null, "Nothing in the mods schema yet. Rows appear here as rim-sentinel syncs them."));
+    box.append(el("p", null, isLocal()
+      ? "No finished scans in the state file yet. Rows appear here as rim-sentinel scans versions."
+      : "Nothing in the mods schema yet. Rows appear here as rim-sentinel syncs them."));
   } else {
     box.append(el("p", null, "No version matches this filter."));
   }
@@ -671,7 +678,7 @@ function renderStatus() {
     text = "connecting";
   } else if (s.error) {
     tone = "bad";
-    text = "Supabase not answering";
+    text = isLocal() ? "state file unreadable" : "Supabase not answering";
     banner.hidden = false;
     banner.textContent = `Last poll failed: ${s.error}.` +
       (s.last_ok_at ? ` Rows are as of ${clock(parseTime(s.last_ok_at))}.` : "");
@@ -702,7 +709,8 @@ function renderStatus() {
       el("span", null, `${n(s.versions)} versions`),
       el("span", "muted", `checked ${ago(parseTime(s.last_ok_at), now)}`),
     );
-    totals.title = `Supabase polled every ${s.interval} s; this page asks the console server every ${ASK_MS / 1000} s.`;
+    const read = isLocal() ? "State file read" : "Supabase polled";
+    totals.title = `${read} every ${s.interval} s; this page asks the console server every ${ASK_MS / 1000} s.`;
   }
 }
 

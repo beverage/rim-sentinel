@@ -138,31 +138,124 @@ new kind of process call. Older Harmony builds (2.0 to 2.2) run one system comma
 OS; every copy of them in these mods matched an official NuGet build, so they are known
 libraries and raise nothing.
 
-## Running it
+## Setting it up
 
-You need Python 3.11 or later, the .NET 9 runtime, a
-[Steam Web API key](https://steamcommunity.com/dev/apikey) for the Workshop listing, and the
-framework build of DepotDownloader 3.4.0 (`DepotDownloader-framework.zip` from its releases page;
-`deploy/build.sh` checks it against a pinned SHA-256). Building the scanner and the canary needs the
-.NET 9 SDK. Python needs no packages beyond the standard library.
+rim-sentinel runs on Linux and macOS. It does not run on Windows itself, because it locks each
+run with `fcntl`, which Windows lacks; under WSL 2 it runs as it does on Linux.
 
+You need:
+
+- Python 3.11 or later. rim-sentinel uses only the standard library.
+- The .NET 9 SDK. It builds the scanner and the canary, and its runtime runs the scanner.
+- The framework build of DepotDownloader 3.4.0: `DepotDownloader-framework.zip` from
+  [its releases page](https://github.com/SteamRE/DepotDownloader/releases). `deploy/build.sh`
+  checks the zip against a pinned SHA-256. DepotDownloader fetches each version's files with
+  Steam's anonymous login, so no Steam account signs in.
+- A [Steam Web API key](https://steamcommunity.com/dev/apikey), used only to list new and
+  updated Workshop items. Steam gives keys only to accounts that are not limited, which means at
+  least US$5 spent on the account.
+
+Supabase is optional: see [Without Supabase](#without-supabase).
+
+### Install
+
+```bash
+git clone https://github.com/beverage/rim-sentinel
+cd rim-sentinel
+deploy/build.sh ~/Downloads/DepotDownloader-framework.zip   # scanner, canary and DepotDownloader into build/
 ```
-deploy/build.sh path/to/DepotDownloader-framework.zip   # scanner, canary and DepotDownloader into build/
-echo "STEAM_API_KEY=..." >> ~/.config/rim-sentinel/env
-python3 -m rim_sentinel selftest                       # with PYTHONPATH=src, or `uv run rim-sentinel selftest`
-python3 -m rim_sentinel baseline --top 200             # optional: queue the 200 most subscribed items
+
+Settings live in `~/.config/rim-sentinel/env`, one `KEY=VALUE` per line; the full list is under
+[Data and settings](#data-and-settings). Paths in that file must be absolute, since `~` is not
+expanded there.
+
+```bash
+mkdir -p ~/.config/rim-sentinel ~/rim-sentinel-data
+cat > ~/.config/rim-sentinel/env <<EOF
+STEAM_API_KEY=your-key-here
+RIM_SENTINEL_DATA=$HOME/rim-sentinel-data
+EOF
+chmod 600 ~/.config/rim-sentinel/env
+```
+
+Then put your key in place of `your-key-here` with an editor, which keeps it out of your shell
+history. Keep `RIM_SENTINEL_DATA` on disk, as above. Left unset, Linux keeps the data in
+`/dev/shm`, which is memory: a reboot clears it, and without Supabase every item then starts over
+as first seen.
+
+### First run
+
+```bash
+export PYTHONPATH=src                         # or run each command as `uv run rim-sentinel ...`
+python3 -m rim_sentinel selftest              # scan the canary; exits 3 if any check misses
+python3 -m rim_sentinel baseline --top 200    # optional, see below
 python3 -m rim_sentinel run
 ```
 
-To run it on another machine under systemd:
+The first poll reads the last 2 hours of uploads. An item rim-sentinel has not seen before is a
+baseline (step 7 above), so the first update it sees after that is the first one compared in
+full. `baseline --top 200` queues the current version of the 200 most subscribed items, so their
+next updates are compared from the start. Each version costs one or two Steam logins at least
+`LOGIN_GAP_S` (10 seconds) apart, so 200 items take more than one 25-minute run.
 
+### Without Supabase
+
+rim-sentinel keeps everything it needs in `state.sqlite` in the data folder: every item, every
+version with its capability keys and About.xml fields, and every event. That file is its
+database, and every check described above works from it alone. With no `SUPABASE_URL` set, each
+run logs `supabase: not configured (SUPABASE_URL, SUPABASE_SECRET_KEY); nothing sent` and carries
+on. The repost check then compares a new item only with the items in local state.
+
+Only the `sync` and `sizes` commands need Supabase. Read results in the
+[live feed](#the-live-feed), which reads the state file when no Supabase is set up, with
+`rim-sentinel status` and `rim-sentinel report`, from the day's digest in `reports/` and the
+files in `alerts/`, or with `sqlite3` on the database itself (tables `items`, `versions` and
+`events`).
+
+### Running on a schedule
+
+**Linux with systemd.** The units in `deploy/` expect the code at `~/rim-sentinel`, `dotnet` at
+`~/.dotnet/dotnet` and Python 3.11 or later at `/usr/bin/python3`. Clone into `~/rim-sentinel`,
+and if your `dotnet` is elsewhere (`which dotnet`), change `DOTNET` and `DOTNET_ROOT` in
+`deploy/rim-sentinel.service` to match. Then:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/rim-sentinel.service deploy/rim-sentinel.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now rim-sentinel.timer
+loginctl enable-linger "$USER"    # keep the timer running while you are logged out
 ```
+
+The timer starts a run 5 minutes after the last one ends, so runs never overlap, and a run gets
+25 minutes. Under WSL the timer fires only while WSL is running.
+
+To install on another machine over SSH instead, `deploy/deploy.sh` copies the code and tools to
+`~/rim-sentinel` there and installs the same units. It refuses while a run is going, since a run
+uses the files it replaces.
+
+```bash
 deploy/deploy.sh --host HOST --key-file path/to/steam-api-key   # copy to ~/rim-sentinel, install the units
 deploy/deploy.sh --host HOST --enable                           # start the timer
 ```
 
-The timer starts a run 5 minutes after the last one ends, so runs never overlap. A run gets 25
-minutes. `deploy.sh` refuses while a run is going, since a run uses the files it replaces.
+**macOS, or Linux without systemd.** Add a line with `crontab -e`:
+
+```
+*/30 * * * * cd /path/to/rim-sentinel && PYTHONPATH=src /path/to/python3 -m rim_sentinel run >> /path/to/rim-sentinel-data/cron.log 2>&1
+```
+
+cron runs commands with a short `PATH`, so give `python3` by its full path (`which python3`;
+macOS's own `/usr/bin/python3` is 3.9, too old) and add a `DOTNET=` line to the env file with
+the output of `which dotnet`. A run started while another still holds the lock prints
+`another rim-sentinel command holds the lock; nothing done` and exits.
+
+### Alerts
+
+Each alert is written to a file in `alerts/` and listed in the day's digest. To be told about
+one as it happens, set `ALERT_CMD` in the env file to a command that sends it on, such as a
+script that posts to a Discord webhook or sends mail. It runs with the alert file's path as its
+last argument.
 
 ### Commands
 
@@ -336,20 +429,34 @@ from Steam's current record of the item, which can size only the item's current 
 `namespaces` came later still: versions sent before it hold none until a rescan, and until it
 exists, runs and the live feed skip the repost check against Supabase and say why.
 
-### A live feed of the schema
+## The live feed
 
 ```bash
-SUPABASE_ENV=~/.config/rimworld-logs-db/env python -m rim_sentinel.console
+PYTHONPATH=src python3 -m rim_sentinel.console
 ```
 
-serves a page at `http://127.0.0.1:5310/` listing each version as it reaches Supabase, newest
+serves a page at `http://127.0.0.1:5310/` listing each version rim-sentinel has finished, newest
 first: what it gained over the item's previous version (worked out with the scanner's own
 comparison, so a row says what the scan said), and its capabilities, assemblies and About.xml
 fields on request. Filters pick out alerts, gains, first-seen items and versions with nothing
-new. The server polls Supabase every 30 seconds (`--interval`) and keeps the secret key to
-itself; it listens on loopback only and answers only requests addressed to localhost.
-`--port`, `--backlog` (versions loaded at start, default 500) and `--env` (instead of
-`SUPABASE_ENV`) change the rest.
+new. The server listens on loopback only and answers only requests addressed to localhost.
+
+It reads one of two sources, every 30 seconds (`--interval`):
+
+- **Supabase**, when `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set, from the settings file or
+  the file `--env` or `SUPABASE_ENV` names. The secret key stays in the server.
+- **The state file**, `state.sqlite` in `RIM_SENTINEL_DATA`, when no Supabase setting is given at
+  all, or with `--local`. A Supabase setting given without the rest stops the feed instead. The
+  file is opened read-only for each read, so the scanner goes on writing it meanwhile; run the
+  feed on the machine that runs the scans.
+
+The state file is read as the rows `sync` would send, so for a version both sources hold, the
+page shows the same row. Supabase can also hold versions sent from another machine, and the state
+file can hold newer titles and publication times, which Supabase receives only with an item's
+next version.
+
+The repost check behind a new item's first version compares only with the items its source
+holds. `--port` and `--backlog` (versions loaded at start, default 500) change the rest.
 
 ## Limits
 

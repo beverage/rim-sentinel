@@ -1,23 +1,29 @@
-"""A live feed of rim-sentinel's results, read from the mods schema in Supabase.
+"""A live feed of rim-sentinel's results, read from the mods schema in Supabase, or from the
+scanner's own state file when Supabase is not set up (or with --local).
 
-    SUPABASE_ENV=~/.config/rimworld-logs-db/env python -m rim_sentinel.console
+    PYTHONPATH=src python3 -m rim_sentinel.console
 
-serves the feed at http://127.0.0.1:5310/. The server polls Supabase every 30 seconds and the
-page asks the server every few seconds, so any number of open tabs costs one Supabase poll.
+serves the feed at http://127.0.0.1:5310/. The server reads its source every 30 seconds and the
+page asks the server every few seconds, so any number of open tabs costs one read.
 
-Supabase holds versions and their capability keys, never rim-sentinel's flags. The feed works
-out what each version gained over the item's previous version with the scanner's own
-profile.diff, so a row here says what the scan said when that version was checked.
+Supabase holds versions and their capability keys, never rim-sentinel's flags. The state file is
+read as the rows sync would send, so for a version both hold, both give the page the same row;
+Supabase can also hold versions another machine sent, and the state file can hold newer titles
+and publication times. The feed works out what each version gained over the item's previous
+version with the scanner's own profile.diff, so a row here says what the scan said when that
+version was checked.
 
-The secret key stays in this process. The server listens on loopback only, answers only
-requests addressed to localhost (a page on another site cannot reach it through DNS
-rebinding), and sends Supabase only the fixed read queries below. Mod titles and About.xml
-fields are written by mod authors, so the page treats every one as text, never as markup.
+The secret key stays in this process, and the state file is opened read-only. The server listens
+on loopback only, answers only requests addressed to localhost (a page on another site cannot
+reach it through DNS rebinding), and sends Supabase only the fixed read queries below. Mod titles
+and About.xml fields are written by mod authors, so the page treats every one as text, never as
+markup.
 """
 
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -29,7 +35,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import config, profile, repost
-from ..remote import Remote, RemoteError, previous_from_remote
+from ..remote import Remote, RemoteError, iso, previous_from_remote, version_payload
+from ..store import Store
 
 STATIC = Path(__file__).resolve().parent / "static"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -63,8 +70,13 @@ def ts(s):
 class Client:
     """The few reads the feed makes, over the mods schema's REST interface."""
 
+    source = "supabase"
+
     def __init__(self, url, key, schema="mods", timeout=30):
         self.remote = Remote(url, key, schema, timeout)
+
+    def check(self):
+        self.remote.check()
 
     def get(self, path):
         return json.loads(self.remote.request("GET", path) or b"[]")
@@ -82,6 +94,10 @@ class Client:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             raise RemoteError(f"Supabase unreachable: {type(e).__name__}") from None
         return int(total) if total.isdigit() else None
+
+    def counts(self):
+        """(items, versions) in the mods schema."""
+        return self.count("items", "workshop_id"), self.count("versions", "hcontent")
 
     def rows(self, since=None, newest=None):
         """Versions scanned at or after `since`, oldest first; or the newest `newest` versions."""
@@ -118,6 +134,66 @@ class Client:
             q = {"select": PREV_COLUMNS, "workshop_id": f"in.({chunk})", "limit": "5000"}
             for v in self.get("/rest/v1/versions?" + urllib.parse.urlencode(q, safe="(),")):
                 out.setdefault(v["workshop_id"], []).append(v)
+        return out
+
+
+def local_row(v):
+    """A finished version from the state file, as the mods schema returns it: the row sync would
+    send, with the item sync would send beside it."""
+    row = version_payload(v)
+    row["items"] = {"title": v["title"] or "", "created_at": iso(v["created"]), "creator": v["creator"] or None}
+    return row
+
+
+class LocalClient:
+    """The same reads from the scanner's state file, for running without Supabase. Each read opens
+    the file read-only and closes it, so the scanner goes on writing it meanwhile."""
+
+    source = "local"
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def read(self, fn):
+        try:
+            store = Store.reader(self.path)
+            try:
+                return fn(store)
+            finally:
+                store.close()
+        except sqlite3.Error as e:
+            raise RemoteError(f"cannot read {self.path}: {e}") from None
+
+    def check(self):
+        if not self.path.is_file():
+            raise RemoteError(f"no state file at {self.path}")
+        self.read(Store.finished_counts)
+
+    def counts(self):
+        """(items, versions), read together so they agree."""
+        return self.read(Store.finished_counts)
+
+    def rows(self, since=None, newest=None):
+        """Versions finished at or after `since`, oldest first; or the newest `newest` versions."""
+        if since is not None:
+            got = self.read(lambda s: s.finished_since(int(since.timestamp())))
+        else:
+            got = self.read(lambda s: s.finished_newest(newest))
+        return [local_row(v) for v in got]
+
+    def sharing(self, rows):
+        """What the scan's own repost check reads from local state, for all of rows at once."""
+        pids = [r.get("package_id") for r in rows]
+        ns = sorted({n for r in rows for n in repost.own_namespaces(r.get("namespaces"))})
+        if not any(pids) and not ns:
+            return []
+        return self.read(lambda s: s.sharing_any(pids, ns))
+
+    def versions_of(self, ids):
+        out = {}
+        for v in self.read(lambda s: s.finished_of(ids)):
+            row = version_payload(v)
+            out.setdefault(row["workshop_id"], []).append(row)
         return out
 
 
@@ -195,7 +271,8 @@ class Feed:
         self.entries, self.seq, self.cap = {}, 0, cap
         self.boot = str(int(time.time() * 1000))
         self.status = {"boot": self.boot, "started_at": now_iso(), "last_poll_at": None, "last_ok_at": None,
-                       "error": None, "newest_scan": None, "items": None, "versions": None, "interval": None}
+                       "error": None, "newest_scan": None, "items": None, "versions": None, "interval": None,
+                       "source": None}
 
     def upsert(self, entry):
         """Store an entry. Returns True when it is new or changed."""
@@ -235,7 +312,7 @@ class Poller:
         self.newest = None
         self.stop = threading.Event()
         self.log = log or (lambda msg: None)
-        feed.set_status(interval=interval)
+        feed.set_status(interval=interval, source=getattr(client, "source", None))
 
     def poll_once(self):
         """Read what is new since the last poll and fold it into the feed. Returns rows changed."""
@@ -259,7 +336,7 @@ class Poller:
             t = ts(r.get("scanned_at"))
             if t and (self.newest is None or t > self.newest):
                 self.newest = t
-        items, versions = self.client.count("items", "workshop_id"), self.client.count("versions", "hcontent")
+        items, versions = self.client.counts()
         self.feed.set_status(last_ok_at=now_iso(), error=None, warning=warn, items=items, versions=versions,
                              newest_scan=self.newest.isoformat() if self.newest else None)
         return n
@@ -327,26 +404,53 @@ def make_handler(feed, port):
     return Handler
 
 
+class SettingsError(Exception):
+    pass
+
+
+def client_for(cfg, local=False):
+    """The scanner's state file with `local` or when no Supabase setting is given at all, else
+    Supabase. A Supabase setting given without the rest is an error, not a quiet fall back to
+    the state file."""
+    if local:
+        return LocalClient(cfg.db)
+    if cfg.supabase_url and cfg.supabase_key:
+        return Client(cfg.supabase_url, cfg.supabase_key)
+    if cfg.supabase_url or cfg.supabase_key or cfg.supabase_env:
+        where = f" ({cfg.supabase_env} was read for them)" if cfg.supabase_env else ""
+        raise SettingsError(f"Supabase settings are incomplete: SUPABASE_URL and SUPABASE_SECRET_KEY must both "
+                            f"be set{where}. Use --local to read the state file instead.")
+    return LocalClient(cfg.db)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m rim_sentinel.console",
-                                 description="Serve a live feed of rim-sentinel's results from Supabase.")
+                                 description="Serve a live feed of rim-sentinel's results from Supabase, or from "
+                                             "the scanner's state file when Supabase is not set up.")
     ap.add_argument("--port", type=int, default=5310)
-    ap.add_argument("--interval", type=float, default=30.0, help="seconds between Supabase polls (default 30)")
+    ap.add_argument("--interval", type=float, default=30.0, help="seconds between reads (default 30)")
     ap.add_argument("--backlog", type=int, default=500, help="versions to load at start (default 500)")
     ap.add_argument("--env", help="a KEY=VALUE file holding SUPABASE_URL and SUPABASE_SECRET_KEY "
                                   "(the same as setting SUPABASE_ENV)")
+    ap.add_argument("--local", action="store_true",
+                    help="read the state file in RIM_SENTINEL_DATA even when Supabase is set up")
     args = ap.parse_args(argv)
     if args.env:
         os.environ["SUPABASE_ENV"] = str(Path(args.env).expanduser())
     cfg = config.load()
-    if not (cfg.supabase_url and cfg.supabase_key):
-        sys.exit("No Supabase settings: set SUPABASE_URL and SUPABASE_SECRET_KEY, or point --env or "
-                 "SUPABASE_ENV at a file holding them.")
-    client = Client(cfg.supabase_url, cfg.supabase_key)
     try:
-        client.remote.check()
+        client = client_for(cfg, args.local)
+    except SettingsError as e:
+        sys.exit(str(e))
+    try:
+        client.check()
     except RemoteError as e:
-        sys.exit(f"Supabase: {e}")
+        if client.source == "supabase":
+            sys.exit(f"Supabase: {e}")
+        why = "" if args.local else "No Supabase settings (SUPABASE_URL and SUPABASE_SECRET_KEY), and "
+        advice = (": run rim-sentinel first, or set RIM_SENTINEL_DATA to the folder it writes to"
+                  if not client.path.is_file() else "")
+        sys.exit(f"{why}{e}{advice}.")
 
     def log(msg):
         print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
@@ -356,7 +460,8 @@ def main(argv=None):
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(feed, args.port))
     server.daemon_threads = True
     threading.Thread(target=poller.run, name="poller", daemon=True).start()
-    log(f"rim-sentinel console on http://127.0.0.1:{args.port}/ (Ctrl-C to stop)")
+    source = "Supabase" if client.source == "supabase" else str(cfg.db)
+    log(f"rim-sentinel console on http://127.0.0.1:{args.port}/, reading {source} (Ctrl-C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

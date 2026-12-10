@@ -31,8 +31,9 @@ comparison, rather than with everything a mod can do.
 ## Operating Context
 
 - A local server (`python -m rim_sentinel.console`) reads the `mods` schema in Supabase with
-  the secret key and serves the page on 127.0.0.1. It polls every 30 seconds; the scanner
-  runs every 5 minutes after its last run ends.
+  the secret key, or the scanner's own state file read-only where no Supabase is set up, and
+  serves the page on 127.0.0.1. It reads every 30 seconds; the scanner runs every 5 minutes
+  after its last run ends.
 - Volume: around 500 updated items a day. In the first weeks most rows are items seen for the
   first time, which count only their alerts.
 - Escalation of a real finding happens outside the console, by the maintainer.

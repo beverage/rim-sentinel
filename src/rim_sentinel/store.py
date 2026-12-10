@@ -7,6 +7,7 @@ to order the queue, and are never sent.
 
 import json
 import sqlite3
+from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(
@@ -25,6 +26,11 @@ CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 DONE = ("scanned", "carried")
 # Columns added after the first deployment, for state files made before them.
 ADDED = {"items": {"created": "INTEGER"}, "versions": {"synced": "INTEGER DEFAULT 0"}}
+# Finished versions with their item's title, creator and publication time.
+FINISHED = ("SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
+            " WHERE v.status IN ('scanned','carried')")
+# Most ids one IN (...) list holds.
+ID_CHUNK = 500
 
 
 class Store:
@@ -39,8 +45,40 @@ class Store:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         self.db.commit()
 
+    @classmethod
+    def reader(cls, path):
+        """An existing state file opened read-only, for a reader beside a running scanner: it
+        creates no tables, writes nothing, and fails if the file is missing."""
+        s = cls.__new__(cls)
+        s.db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        s.db.row_factory = sqlite3.Row
+        return s
+
     def close(self):
         self.db.close()
+
+    def finished_since(self, since):
+        """Finished versions done at or after `since` (epoch seconds), oldest first."""
+        return self.db.execute(FINISHED + " AND v.done>=? ORDER BY v.done, CAST(v.id AS INTEGER)", (since,)).fetchall()
+
+    def finished_newest(self, n):
+        """The `n` finished versions done last, newest first."""
+        return self.db.execute(FINISHED + " ORDER BY v.done DESC, CAST(v.id AS INTEGER) LIMIT ?", (n,)).fetchall()
+
+    def finished_of(self, ids):
+        """Every finished version of the items `ids`."""
+        ids = sorted({str(i) for i in ids})
+        out = []
+        for k in range(0, len(ids), ID_CHUNK):
+            chunk = ids[k:k + ID_CHUNK]
+            out += self.db.execute(FINISHED + f" AND v.id IN ({','.join('?' * len(chunk))})", chunk).fetchall()
+        return out
+
+    def finished_counts(self):
+        """(items with a finished version, finished versions)."""
+        r = self.db.execute("SELECT COUNT(DISTINCT id) items, COUNT(*) versions FROM versions"
+                            " WHERE status IN ('scanned','carried')").fetchone()
+        return r["items"], r["versions"]
 
     def get(self, k, default=None):
         r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
@@ -130,11 +168,17 @@ class Store:
     def sharing(self, package_id, namespaces):
         """Finished versions whose packageId is package_id or that define any of namespaces, as
         rows for repost.merge."""
+        return self.sharing_any([package_id] if package_id else [], namespaces)
+
+    def sharing_any(self, package_ids, namespaces):
+        """Finished versions whose packageId is any of package_ids or that define any of
+        namespaces, as rows for repost.merge, read in one pass over the versions."""
         rows = self.db.execute(
             "SELECT v.id, v.meta, v.profile, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
-            " WHERE v.status IN ('scanned','carried') AND (json_extract(v.meta, '$.about.package_id') = ?"
+            " WHERE v.status IN ('scanned','carried') AND (json_extract(v.meta, '$.about.package_id')"
+            " IN (SELECT value FROM json_each(?))"
             " OR EXISTS (SELECT 1 FROM json_each(v.profile, '$.ns') WHERE value IN (SELECT value FROM json_each(?))))",
-            (package_id, json.dumps(sorted(namespaces or ())))).fetchall()
+            (json.dumps(sorted({p for p in package_ids if p})), json.dumps(sorted(namespaces or ())))).fetchall()
         out = []
         for r in rows:
             about = (json.loads(r["meta"] or "{}").get("about") or {})
