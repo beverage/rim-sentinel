@@ -226,11 +226,13 @@ def about(cfg, store, budget_s, limit=None, fetcher=None):
 def sync(cfg, store, remote_db):
     if remote_db is None:
         return
+    done = {}
     try:
-        n = remote.sync(store, remote_db, int(time.time()))
-        say(cfg, f"supabase: sent {n} versions")
+        n, items = remote.sync(store, remote_db, int(time.time()), done=done)
+        say(cfg, f"supabase: sent {n} versions" + (f", and the details of {items} items" if items else ""))
     except remote.RemoteError as e:
-        say(cfg, f"supabase: send stopped: {e}; {store.unsynced_count()} versions wait for a later run")
+        say(cfg, f"supabase: send stopped after {done.get('versions', 0)} versions and {done.get('items', 0)} items: "
+                 f"{e}; {store.unsynced_count()} versions and {store.unsynced_item_count()} items wait for a later run")
 
 
 def sizes(cfg, store, remote_db, dry_run=False):
@@ -422,7 +424,7 @@ def main(argv=None):
                 print(f"data: {cfg.data}")
                 print(f"checkpoint: {pipeline.utc(int(cp)) if cp else 'none (first poll reads 2 hours back)'}")
                 print(f"versions: {json.dumps(store.counts(), sort_keys=True)}")
-                print(f"not yet in Supabase: {store.unsynced_count()}; "
+                print(f"not yet in Supabase: {store.unsynced_count()} versions, {store.unsynced_item_count()} items; "
                       f"About.xml still to read: {len(store.missing_about(100000))}")
                 print(f"lock: {'free' if held else 'held by a running command'}")
         finally:

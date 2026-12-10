@@ -199,20 +199,31 @@ def version_payload(v):
     }
 
 
-def sync(store, remote, now, batch=200):
-    """Send every finished version not yet sent, with its item. Returns how many were sent."""
-    sent = 0
+def sync(store, remote, now, batch=200, done=None):
+    """Send every finished version not yet sent, with its item, then every item whose title,
+    creator or publication time changed since it was sent. Returns (versions sent, items sent
+    without a version); `done`, a dict, holds the same counts as they grow, for a caller that
+    reports them after an error."""
+    done = {} if done is None else done
+    done.update(versions=0, items=0)
     while True:
         rows = store.unsynced(batch)
         if not rows:
-            return sent
+            break
         items = {}
         for v in rows:
             if v["id"] not in items:
                 items[v["id"]] = item_payload(v, store.newest_done(v["id"]), now)
         remote.push(list(items.values()), [version_payload(v) for v in rows])
-        store.mark_synced([(v["id"], v["hcontent"]) for v in rows])
-        sent += len(rows)
+        store.mark_synced([(v["id"], v["hcontent"]) for v in rows], items)
+        done["versions"] += len(rows)
+    while True:
+        rows = store.unsynced_items(batch)
+        if not rows:
+            return done["versions"], done["items"]
+        remote.push([item_payload(i, store.newest_done(i["id"]), now) for i in rows], [])
+        store.mark_synced([], [i["id"] for i in rows])
+        done["items"] += len(rows)
 
 
 def backfill_sizes(store, remote, details=None, write=True):

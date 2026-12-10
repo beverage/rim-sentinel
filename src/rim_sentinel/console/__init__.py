@@ -8,10 +8,10 @@ page asks the server every few seconds, so any number of open tabs costs one rea
 
 Supabase holds versions and their capability keys, never rim-sentinel's flags. The state file is
 read as the rows sync would send, so for a version both hold, both give the page the same row;
-Supabase can also hold versions another machine sent, and the state file can hold newer titles
-and publication times. The feed works out what each version gained over the item's previous
-version with the scanner's own profile.diff, so a row here says what the scan said when that
-version was checked.
+Supabase can also hold versions another machine sent, and the state file can be ahead on titles
+and publication times until the next run sends them. The feed works out what each version gained
+over the item's previous version with the scanner's own profile.diff, so a row here says what the
+scan said when that version was checked.
 
 The secret key stays in this process, and the state file is opened read-only. The server listens
 on loopback only, answers only requests addressed to localhost (a page on another site cannot

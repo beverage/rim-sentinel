@@ -277,7 +277,7 @@ def test_sync_sends_items_and_versions_without_subscribers_once(env):
     run_one(cfg, store, fetcher, scanner, 2001)
 
     remote = FakeRemote()
-    assert pipeline_remote.sync(store, remote, 3000) == 2
+    assert pipeline_remote.sync(store, remote, 3000) == (2, 0)
     items, versions = remote.pushed[0]
     assert items == [{"workshop_id": 42, "title": "Some Mod", "creator": "1", "created_at": "1970-01-01T00:00:01+00:00",
                       "updated_at": "1970-01-01T00:03:20+00:00", "latest_hcontent": "h2",
@@ -285,7 +285,81 @@ def test_sync_sends_items_and_versions_without_subscribers_once(env):
     assert [v["hcontent"] for v in versions] == ["h1", "h2"]
     assert all(v["package_id"] == "some.mod" for v in versions)
     assert not any("subs" in k for v in versions for k in v)
-    assert pipeline_remote.sync(store, remote, 3001) == 0 and len(remote.pushed) == 1
+    assert pipeline_remote.sync(store, remote, 3001) == (0, 0) and len(remote.pushed) == 1
+
+
+def test_an_item_whose_details_change_is_sent_again_without_a_new_version(env):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [DLL]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    other = dict(item("h9", 100), id="43")
+    store.enqueue(other, "new", 1000)  # queued, never finished: nothing to send
+    remote = FakeRemote()
+    assert pipeline_remote.sync(store, remote, 2000) == (1, 0)
+
+    # Seen again with nothing changed, or listed without a publication time: nothing to send.
+    store.enqueue(item("h1", 100, subs=99), "update", 2100)
+    store.enqueue(item("h1", 100, created=0), "update", 2200)
+    store.enqueue(dict(item("h1", 100), title="", creator=""), "update", 2250)
+    assert tuple(store.db.execute("SELECT title, creator, created FROM items WHERE id='42'").fetchone()) == \
+        ("Some Mod", "1", 1)
+    assert pipeline_remote.sync(store, remote, 2300) == (0, 0) and len(remote.pushed) == 1
+
+    # A new title, same version: the item alone goes, once.
+    store.enqueue(dict(item("h1", 150), title="Some Mod (fixed)"), "update", 2400)
+    assert pipeline_remote.sync(store, remote, 2500) == (0, 1)
+    items, versions = remote.pushed[-1]
+    assert versions == [] and [(i["workshop_id"], i["title"], i["latest_hcontent"]) for i in items] == \
+        [(42, "Some Mod (fixed)", "h1")]
+    assert pipeline_remote.sync(store, remote, 2600) == (0, 0) and len(remote.pushed) == 2
+
+
+def test_an_old_state_file_sends_each_item_once_more(env, tmp_path):
+    import sqlite3
+
+    from rim_sentinel import store as store_mod
+    old = tmp_path / "old.sqlite"
+    db = sqlite3.connect(old)
+    db.executescript(store_mod.SCHEMA.replace(",\n    synced INTEGER DEFAULT 0)", ")"))
+    db.execute("INSERT INTO items(id, title, creator, subs, seen, created) VALUES('42','Some Mod','1',5,1,7)")
+    db.execute("INSERT INTO items(id, title, creator, subs, seen, created) VALUES('43','Queued','1',5,1,7)")
+    db.execute("INSERT INTO versions(id, hcontent, time_updated, status, profile, files, meta, done, synced)"
+               " VALUES('42','h1',100,'scanned','{}','{}','{}',5,1), ('43','h2',100,'queued',NULL,NULL,NULL,NULL,0)")
+    assert "synced" not in {r[1] for r in db.execute("PRAGMA table_info(items)")}
+    db.commit()
+    db.close()
+    s = Store(old)
+    assert s.unsynced_item_count() == 1
+    remote = FakeRemote()
+    assert pipeline_remote.sync(s, remote, 3000) == (0, 1)
+    assert [(i["workshop_id"], i["created_at"]) for i in remote.pushed[0][0]] == [(42, "1970-01-01T00:00:07+00:00")]
+    assert pipeline_remote.sync(s, remote, 3001) == (0, 0)
+    s.close()
+
+
+def test_a_send_that_stops_on_items_still_counts_the_versions_it_sent(env):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [DLL], "h7": [DLL]}
+    store.enqueue(item("h1", 100), "new", 1000)
+    store.enqueue(dict(item("h7", 100), id="43"), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    run_one(cfg, store, fetcher, scanner, 1002)
+    pipeline_remote.sync(store, FakeRemote(), 1500)
+    store.enqueue(dict(item("h7", 100), id="43", title="Renamed"), "update", 1600)  # item 43: details only
+    store.db.execute("UPDATE versions SET synced=0 WHERE id='42'")  # item 42: a version to send
+
+    class ItemsDown(FakeRemote):
+        def push(self, items, versions):
+            if not versions:
+                raise pipeline_remote.RemoteError("HTTP 503")
+            super().push(items, versions)
+
+    done = {}
+    with pytest.raises(pipeline_remote.RemoteError):
+        pipeline_remote.sync(store, ItemsDown(), 2000, done=done)
+    assert done == {"versions": 1, "items": 0}
+    assert store.unsynced_count() == 0 and store.unsynced_item_count() == 1
 
 
 def test_old_state_gains_the_new_columns_and_about_is_filled_later(env, tmp_path):
@@ -294,7 +368,8 @@ def test_old_state_gains_the_new_columns_and_about_is_filled_later(env, tmp_path
     from rim_sentinel import store as store_mod
     old = tmp_path / "old.sqlite"
     db = sqlite3.connect(old)
-    db.executescript(store_mod.SCHEMA.replace(", created INTEGER", "").replace(" synced INTEGER DEFAULT 0,", ""))
+    db.executescript(store_mod.SCHEMA.replace(", created INTEGER,\n    synced INTEGER DEFAULT 0)", ")")
+                     .replace(" synced INTEGER DEFAULT 0,", ""))
     db.execute("INSERT INTO items(id, title, creator, subs, seen) VALUES('42','Some Mod','1',5,1)")
     db.execute("INSERT INTO versions(id, hcontent, time_updated, status, profile, files, meta, done)"
                " VALUES('42','h1',100,'scanned','{}','{}','{\"files\": 3}',5)")

@@ -452,8 +452,7 @@ It reads one of two sources, every 30 seconds (`--interval`):
 
 The state file is read as the rows `sync` would send, so for a version both sources hold, the
 page shows the same row. Supabase can also hold versions sent from another machine, and the state
-file can hold newer titles and publication times, which Supabase receives only with an item's
-next version.
+file can be ahead on titles and publication times until the next run sends them.
 
 The repost check behind a new item's first version compares only with the items its source
 holds. `--port` and `--backlog` (versions loaded at start, default 500) change the rest.

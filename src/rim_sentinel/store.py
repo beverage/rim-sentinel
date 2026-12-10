@@ -1,8 +1,10 @@
 """State in one SQLite file: items, the versions seen of each, events, and the poll checkpoint.
 
 A finished version is marked unsynced until it reaches the mods schema in Supabase, so a run
-that cannot reach Supabase loses nothing: the next one sends it. Subscriber counts stay here,
-to order the queue, and are never sent.
+that cannot reach Supabase loses nothing: the next one sends it. An item is marked unsynced the
+same way when its title, creator or publication time changes, so Supabase gets the change even
+when no new version comes with it. Subscriber counts stay here, to order the queue, and are
+never sent.
 """
 
 import json
@@ -11,7 +13,8 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(
-    id TEXT PRIMARY KEY, title TEXT, creator TEXT, subs INTEGER, seen INTEGER, created INTEGER);
+    id TEXT PRIMARY KEY, title TEXT, creator TEXT, subs INTEGER, seen INTEGER, created INTEGER,
+    synced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS versions(
     id TEXT, hcontent TEXT, time_updated INTEGER, file_size INTEGER, why TEXT,
     queued INTEGER, status TEXT, tries INTEGER DEFAULT 0, done INTEGER, error TEXT,
@@ -24,13 +27,19 @@ CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 """
 
 DONE = ("scanned", "carried")
-# Columns added after the first deployment, for state files made before them.
-ADDED = {"items": {"created": "INTEGER"}, "versions": {"synced": "INTEGER DEFAULT 0"}}
+# Columns added after the first deployment, for state files made before them. An items.synced
+# added this way starts at 0, so the next sync sends every item once more.
+ADDED = {"items": {"created": "INTEGER", "synced": "INTEGER DEFAULT 0"},
+         "versions": {"synced": "INTEGER DEFAULT 0"}}
 # Finished versions with their item's title, creator and publication time.
 FINISHED = ("SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
             " WHERE v.status IN ('scanned','carried')")
 # Most ids one IN (...) list holds.
 ID_CHUNK = 500
+# An item's fields as enqueue keeps them: the listing's, unless it left one empty.
+KEEP_TITLE = "COALESCE(NULLIF(excluded.title, ''), title)"
+KEEP_CREATOR = "COALESCE(NULLIF(excluded.creator, ''), creator)"
+KEEP_CREATED = "COALESCE(excluded.created, created)"
 
 
 class Store:
@@ -92,12 +101,16 @@ class Store:
         return self.db.execute("SELECT 1 FROM items WHERE id=?", (item_id,)).fetchone() is not None
 
     def enqueue(self, it, why, now):
-        """Record the item and queue its version unless that version is already here."""
+        """Record the item and queue its version unless that version is already here. A change to
+        what Supabase holds of the item (title, creator, publication time) marks it unsynced; a
+        listing that leaves one of them empty keeps the one already known."""
         with self.db:
             self.db.execute(
                 "INSERT INTO items(id, title, creator, subs, seen, created) VALUES(?,?,?,?,?,?) ON CONFLICT(id)"
-                " DO UPDATE SET title=excluded.title, creator=excluded.creator, subs=excluded.subs,"
-                " seen=excluded.seen, created=excluded.created",
+                f" DO UPDATE SET synced=CASE WHEN title IS {KEEP_TITLE} AND creator IS {KEEP_CREATOR}"
+                f" AND created IS {KEEP_CREATED} THEN synced ELSE 0 END,"
+                f" title={KEEP_TITLE}, creator={KEEP_CREATOR}, created={KEEP_CREATED},"
+                " subs=excluded.subs, seen=excluded.seen",
                 (it["id"], it["title"], it["creator"], it["subs"], now, it.get("time_created") or None))
             cur = self.db.execute(
                 "INSERT OR IGNORE INTO versions(id, hcontent, time_updated, file_size, why, queued, status)"
@@ -196,9 +209,24 @@ class Store:
         r = self.db.execute("SELECT file_size FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
         return r["file_size"] if r and r["file_size"] else None
 
-    def mark_synced(self, keys):
+    def mark_synced(self, keys, item_ids=()):
+        """Mark versions (id, hcontent) and items sent."""
         with self.db:
             self.db.executemany("UPDATE versions SET synced=1 WHERE id=? AND hcontent=?", keys)
+            self.db.executemany("UPDATE items SET synced=1 WHERE id=?", [(i,) for i in item_ids])
+
+    def unsynced_items(self, limit):
+        """Items not sent since their title, creator or publication time changed, among those with a
+        finished version (an item reaches Supabase with its first one)."""
+        return self.db.execute(
+            "SELECT * FROM items i WHERE i.synced=0 AND EXISTS (SELECT 1 FROM versions v"
+            " WHERE v.id=i.id AND v.status IN ('scanned','carried')) ORDER BY CAST(i.id AS INTEGER) LIMIT ?",
+            (limit,)).fetchall()
+
+    def unsynced_item_count(self):
+        return self.db.execute(
+            "SELECT COUNT(*) FROM items i WHERE i.synced=0 AND EXISTS (SELECT 1 FROM versions v"
+            " WHERE v.id=i.id AND v.status IN ('scanned','carried'))").fetchone()[0]
 
     def unsynced_count(self):
         return self.db.execute(
