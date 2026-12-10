@@ -8,9 +8,9 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=%h/rim-sentinel/src
 Environment=DOTNET_ROOT=%h/.dotnet
 Environment=DOTNET=%h/.dotnet/dotnet
-# Skip a run while another heavy job on the same machine runs (on ours, a log archive's daily
-# job). Change the unit name for yours, or delete the line.
-ExecCondition=/bin/sh %h/rim-sentinel/deploy/yield-to.sh rimworld-logs-db-daily.service
+# Skip a run while one of the user units named by YIELD_TO in the env file runs (another heavy
+# job on the same machine). Without YIELD_TO every run goes ahead.
+ExecCondition=/bin/sh %h/rim-sentinel/deploy/yield-to.sh
 ExecStart=/usr/bin/python3 -m rim_sentinel run --budget-min 25
 TimeoutStartSec=40min
 Nice=10

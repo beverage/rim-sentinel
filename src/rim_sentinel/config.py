@@ -1,8 +1,9 @@
 """Where rim-sentinel keeps things, read once per command.
 
 Data (state, downloads, reports, alerts) lives under one folder: RIM_SENTINEL_DATA, else
-/dev/shm/rim-sentinel where /dev/shm exists, else ~/.local/share/rim-sentinel. /dev/shm is
-memory, so a reboot clears it; the last version of each item is then read back from Supabase.
+~/.local/share/rim-sentinel. A folder in memory (/dev/shm on Linux) spares an SD card, and a
+reboot clears it; with Supabase set up, the last version of each item is then read back from
+there, and without it every item starts over.
 
 Settings come from the environment first, then from KEY=VALUE lines in RIM_SENTINEL_ENV
 (default ~/.config/rim-sentinel/env). The Steam Web API key is STEAM_API_KEY there, or a file
@@ -63,8 +64,6 @@ class Config:
 
 
 def default_data():
-    if Path("/dev/shm").is_dir():
-        return Path("/dev/shm/rim-sentinel")
     return Path.home() / ".local/share/rim-sentinel"
 
 

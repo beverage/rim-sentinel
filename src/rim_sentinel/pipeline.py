@@ -1,10 +1,10 @@
 """One queued version from listing to verdict: fetch its code, scan it, compare it, record it.
 
 A version is compared with the item's last finished version: from local state, or, when that has
-none (a reboot clears /dev/shm), from the mods schema in Supabase. Code files are compared by a
-digest of their paths and SHA-1s, so a version that changed no code file downloads nothing but
-its About.xml, and that only when the About.xml itself changed. Zip archives count as code here:
-they are downloaded with it, and their entries are scanned in their place (archives.py).
+none (a data folder in memory is cleared on reboot), from the mods schema in Supabase. Code files
+are compared by a digest of their paths and SHA-1s, so a version that changed no code file downloads
+nothing but its About.xml, and that only when the About.xml itself changed. Zip archives count as
+code here: they are downloaded with it, and their entries are scanned in their place (archives.py).
 
 A scanned version that ships a Python interpreter also has its bundled Python compared with
 PyPI, python-build-standalone and python.org (bundle.py). That runs on every such version, not

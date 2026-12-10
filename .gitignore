@@ -1,5 +1,7 @@
-# Build output: the scanner, the canary mod, DepotDownloader (deploy/deploy.sh makes it)
+# Build output: the scanner, the canary mod, DepotDownloader (deploy/build.sh makes it)
 /build/
+# A machine's own deploy target and settings (deploy/deploy.sh reads it)
+/deploy/deploy.local
 scanner/bin/
 scanner/obj/
 # Python

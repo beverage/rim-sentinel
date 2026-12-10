@@ -159,11 +159,13 @@ run with `fcntl`, which Windows lacks; under WSL 2 it runs as it does on Linux.
 
 You need:
 
-- Python 3.11 or later. rim-sentinel uses only the standard library.
-- The .NET 9 SDK. It builds the scanner and the canary, and its runtime runs the scanner.
-- The framework build of DepotDownloader 3.4.0: `DepotDownloader-framework.zip` from
-  [its releases page](https://github.com/SteamRE/DepotDownloader/releases). `deploy/build.sh`
-  checks the zip against a pinned SHA-256. DepotDownloader fetches each version's files with
+- Python 3.11 or later. rim-sentinel uses only the standard library. macOS's own `python3` is
+  3.9, too old.
+- The .NET 9 SDK, or a later SDK beside the .NET 9 runtime. The SDK builds the scanner and the
+  canary, and the .NET 9 runtime runs the scanner.
+- `curl` and `unzip`. The build fetches the framework build of
+  [DepotDownloader](https://github.com/SteamRE/DepotDownloader) 3.4.0 from its GitHub release
+  and checks it against a pinned SHA-256. DepotDownloader fetches each version's files with
   Steam's anonymous login, so no Steam account signs in.
 - A [Steam Web API key](https://steamcommunity.com/dev/apikey), used only to list new and
   updated Workshop items. Steam gives keys only to accounts that are not limited, which means at
@@ -176,32 +178,39 @@ Supabase is optional: see [Without Supabase](#without-supabase).
 ```bash
 git clone https://github.com/beverage/rim-sentinel
 cd rim-sentinel
-deploy/build.sh ~/Downloads/DepotDownloader-framework.zip   # scanner, canary and DepotDownloader into build/
+deploy/setup.sh
 ```
+
+`deploy/setup.sh` does the rest on the machine that will run the scans:
+
+1. It finds Python 3.11 or later and a dotnet with the .NET 9 runtime, and says what to install
+   when one is missing. `PYTHON` and `DOTNET` name ones that are not on `PATH`.
+2. It builds the scanner, the canary and DepotDownloader into `build/` (`deploy/build.sh`).
+3. It writes the settings file, `~/.config/rim-sentinel/env` (mode 600), and asks for the Steam
+   key with the typing hidden. `--key-file FILE` reads the key from a file instead. Data goes to
+   `~/.local/share/rim-sentinel`, or `--data DIR`.
+4. It runs the self-test.
+5. It schedules runs: a systemd user timer where systemd runs (Linux), otherwise a line in your
+   crontab every 30 minutes (macOS). `--no-schedule` leaves that out.
+
+It ends by printing the commands for a run by hand, the status and the live feed. Run it again
+after a `git pull`: it rebuilds, keeps your settings and schedules again. It holds the run lock
+while it builds, so it stops if a run is going and a run that comes due waits for the next turn.
+Everything is kept in `state.sqlite` in the data folder, so nothing else needs setting up.
+
+On macOS, cron is kept out of `~/Documents`, `~/Desktop` and `~/Downloads`: clone somewhere else,
+or the scheduled runs fail (the setup warns when it sees one of those).
 
 Settings live in `~/.config/rim-sentinel/env`, one `KEY=VALUE` per line; the full list is under
 [Data and settings](#data-and-settings). Paths in that file must be absolute, since `~` is not
 expanded there.
 
-```bash
-mkdir -p ~/.config/rim-sentinel ~/rim-sentinel-data
-cat > ~/.config/rim-sentinel/env <<EOF
-STEAM_API_KEY=your-key-here
-RIM_SENTINEL_DATA=$HOME/rim-sentinel-data
-EOF
-chmod 600 ~/.config/rim-sentinel/env
-```
-
-Then put your key in place of `your-key-here` with an editor, which keeps it out of your shell
-history. Keep `RIM_SENTINEL_DATA` on disk, as above. Left unset, Linux keeps the data in
-`/dev/shm`, which is memory: a reboot clears it, and without Supabase every item then starts over
-as first seen.
-
 ### First run
+
+The schedule starts the first run on its own. To run by hand, from the clone:
 
 ```bash
 export PYTHONPATH=src                         # or run each command as `uv run rim-sentinel ...`
-python3 -m rim_sentinel selftest              # scan the canary; exits 3 if any check misses
 python3 -m rim_sentinel baseline --top 200    # optional, see below
 python3 -m rim_sentinel run
 ```
@@ -228,8 +237,11 @@ files in `alerts/`, or with `sqlite3` on the database itself (tables `items`, `v
 
 ### Running on a schedule
 
+`deploy/setup.sh` schedules runs. This is what it sets up, for doing it by hand or changing it.
+
 **Linux with systemd.** The units in `deploy/` expect the code at `~/rim-sentinel`, `dotnet` at
-`~/.dotnet/dotnet` and Python 3.11 or later at `/usr/bin/python3`. Clone into `~/rim-sentinel`,
+`~/.dotnet/dotnet` and Python 3.11 or later at `/usr/bin/python3`. The setup writes them with
+the clone's own folder and the Python and dotnet it found. By hand, clone into `~/rim-sentinel`,
 and if your `dotnet` is elsewhere (`which dotnet`), change `DOTNET` and `DOTNET_ROOT` in
 `deploy/rim-sentinel.service` to match. Then:
 
@@ -242,7 +254,9 @@ loginctl enable-linger "$USER"    # keep the timer running while you are logged 
 ```
 
 The timer starts a run 5 minutes after the last one ends, so runs never overlap, and a run gets
-25 minutes. Under WSL the timer fires only while WSL is running.
+25 minutes. Under WSL the timer fires only while WSL is running. To keep runs out of the way of
+another heavy job on the same machine, set `YIELD_TO` in the env file to its systemd user units,
+separated by spaces: a run due while one of them runs is skipped.
 
 To install on another machine over SSH instead, `deploy/deploy.sh` copies the code and tools to
 `~/rim-sentinel` there and installs the same units. It first runs the self-test on the machine
@@ -251,18 +265,22 @@ when the self-test fails, and while a run is going, since a run uses the files i
 
 ```bash
 deploy/deploy.sh --host HOST --key-file path/to/steam-api-key   # copy to ~/rim-sentinel, install the units
-deploy/deploy.sh --host HOST --enable                           # start the timer
+deploy/deploy.sh --host HOST --set RIM_SENTINEL_DATA=/srv/rim-sentinel --enable   # a setting, then start the timer
 ```
 
-**macOS, or Linux without systemd.** Add a line with `crontab -e`:
+`--set KEY=VALUE` writes one setting into that machine's env file, replacing its line. Arguments
+you give every time can go in `deploy/deploy.local`, one or more per line, ahead of the ones you
+type; a line starting `--set ` is one setting, spaces and all. git ignores that file.
+
+**macOS, or Linux without systemd.** The setup adds this line to your crontab, ending in
+`# rim-sentinel` so that a second setup replaces it rather than adding another:
 
 ```
-*/30 * * * * cd /path/to/rim-sentinel && PYTHONPATH=src /path/to/python3 -m rim_sentinel run >> /path/to/rim-sentinel-data/cron.log 2>&1
+*/30 * * * * cd '/path/to/rim-sentinel' && PYTHONPATH=src '/path/to/python3' -m rim_sentinel run >> '/path/to/data/cron.log' 2>&1 # rim-sentinel
 ```
 
-cron runs commands with a short `PATH`, so give `python3` by its full path (`which python3`;
-macOS's own `/usr/bin/python3` is 3.9, too old) and add a `DOTNET=` line to the env file with
-the output of `which dotnet`. A run started while another still holds the lock prints
+cron runs commands with a short `PATH`, so the line gives `python3` by its full path and the env
+file holds a `DOTNET=` line with the path of `dotnet`. A run started while another still holds the lock prints
 `another rim-sentinel command holds the lock; nothing done` and exits.
 
 ### Alerts
@@ -293,12 +311,13 @@ rim-sentinel status
 
 ### Data and settings
 
-All data lives in one folder: `RIM_SENTINEL_DATA`, else `/dev/shm/rim-sentinel` where `/dev/shm`
-exists, else `~/.local/share/rim-sentinel`. It holds `state.sqlite`, `run.log`, `reports/`,
-`alerts/`, `flagged/` (the findings behind each event), `bundles/` and `upstream/` (bundle
-checks and the upstream file hashes they read) and a work folder per version, deleted after
-each scan. `/dev/shm` is memory, so a reboot clears it; with Supabase set up, each item is
-then compared with its last version there instead of starting over.
+All data lives in one folder: `RIM_SENTINEL_DATA`, else `~/.local/share/rim-sentinel`. It
+holds `state.sqlite`, `run.log`, `reports/`, `alerts/`, `flagged/` (the findings behind each
+event), `bundles/` and `upstream/` (bundle checks and the upstream file hashes they read) and a
+work folder per version, deleted after each scan. A folder in memory, such as one under
+`/dev/shm` on Linux, spares an SD card, but a reboot clears it: with Supabase set up, each item
+is then compared with its last version there, and without Supabase every item starts over as
+first seen.
 
 Settings come from the environment, then `~/.config/rim-sentinel/env` (or the file
 `RIM_SENTINEL_ENV` names):
@@ -313,6 +332,7 @@ Settings come from the environment, then `~/.config/rim-sentinel/env` (or the fi
 | `CAP_MB` | 400 | most code bytes fetched per version, zips and what is taken out of them included |
 | `ARCHIVE_MB` | 64 | largest zip fetched and opened; 0 skips zips as before |
 | `BUNDLE_MIN` | 15 | most minutes one bundle check spends fetching from upstream; 0 turns the check off in runs |
+| `YIELD_TO` | none | systemd user units, separated by spaces; a scheduled run due while one runs is skipped |
 | `DOTNET`, `DEPOTDOWNLOADER`, `MODSCAN`, `KNOWN`, `CANARY` | see `config.py` | tool paths |
 
 ## Checking a bundled Python
@@ -523,6 +543,15 @@ holds. `--port` and `--backlog` (versions loaded at start, default 500) change t
   `scanner/known-from-nuget.sh` from official NuGet packages), never by name.
 - A version is judged against its predecessor. A mod that shipped something hostile in its
   first upload raises only what its alert tier catches.
+
+## Tests
+
+```bash
+uv run pytest       # or, with pytest installed: python3 -m pytest
+```
+
+The tests need no network, no .NET and no Steam key, and take a few seconds. The self-test
+(`rim-sentinel selftest`) is the check that needs the built scanner.
 
 ## How it is built
 

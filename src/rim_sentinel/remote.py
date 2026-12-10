@@ -1,8 +1,8 @@
 """The mods schema in Supabase, through its REST interface.
 
-rim-sentinel pushes every finished version there (item and version rows, never flags) and, when
-its local state has no earlier version of an item, as after a reboot clears /dev/shm, reads the
-item's newest version back from there to compare with. The secret key travels on the `apikey`
+rim-sentinel pushes every finished version there (item and version rows, never flags) and, when its
+local state has no earlier version of an item, as after a data folder in memory is cleared, reads
+the item's newest version back from there to compare with. The secret key travels on the `apikey`
 header and the schema on the Accept-Profile and Content-Profile headers.
 """
 
