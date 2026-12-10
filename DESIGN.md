@@ -209,7 +209,7 @@ records the dark value under the plain key and the light value under `-light`. T
 - **Setback Yellow** (`--gain`): the "gained" level, a version that gained a capability below alert. Level word, envelope, gain chips, "Gained:" readout lines, the warning state in the header. Its 13% mix (`gain-fill`) tints gained rows.
 
 ### Tertiary
-- **Good-News Blue** (`--first`): first-seen versions. The level word on rows and in the window head (the row's envelope drops to faint), the page's `accent-color`, and the fill of the jump button.
+- **Good-News Blue** (`--first`): new and first-seen versions. The level word on rows and in the window head, and a new row's envelope (a first-seen row's envelope drops to faint, so a new mod reads first); the page's `accent-color`, and the fill of the jump button.
 
 ### Neutral
 - **Window Fill** (`--win`): the feed window, header, rows at rest, letters and the details window.
@@ -226,7 +226,7 @@ records the dark value under the plain key and the light value under `-light`. T
 - **Live Green** (`--ok`): the header's live-state dot only. Not a game letter colour.
 
 ### Named Rules
-**The Letter Colour Rule.** Each letter colour keeps one meaning: red is a threat (alert rows, a failed poll), yellow a setback (gained rows, a stale scan), blue news (first-seen rows, new rows waiting), grey nothing much. None is used for decoration, branding or emphasis.
+**The Letter Colour Rule.** Each letter colour keeps one meaning: red is a threat (alert rows, a failed poll), yellow a setback (gained rows, a stale scan), blue news (new and first-seen rows, unseen rows waiting), grey nothing much. None is used for decoration, branding or emphasis.
 
 **The Colours-Only Rule.** Values may come from the game's UI and letter definitions; textures, icons, fonts and art may not.
 
@@ -319,12 +319,12 @@ A bordered segmented group of three text buttons (Auto, Light, Dark) in option b
 Window fill, slate border, square, 13px; faint placeholder.
 
 ### Feed rows (signature)
-- **Envelope:** drawn in the row's tone; first-seen and quiet rows draw it faint, so only alert and gain envelopes carry colour.
+- **Envelope:** drawn in the row's tone; first-seen and quiet rows draw it faint, so only alert, gain and new envelopes carry colour.
 - **Level word:** the tone colour, uppercase; faint for "No gain" and "Code unchanged".
 - **Main block:** title linked to the Workshop page (hover: yellow, underlined), packageId in muted mono, then a meta line where the author's name is in name gold.
 - **Tints:** alert rows on `alert-fill`, gain rows on `gain-fill`; others on the window fill with a 4% hover lift.
 - **Open row:** selected brown, with muted and faint text lightened to stay readable on it.
-- **Arrival:** a new row fades from a 22% tone tint over 4s; with reduced motion it gets a 1px tone outline instead.
+- **Arrival:** an arriving row fades from a 22% tone tint over 4s; with reduced motion it gets a 1px tone outline instead.
 
 ### Finding chips
 Square chips on a 5% text tint with a section-line border: an uppercase tag, a lower-case capability class in muted, and the detail in mono. Alert chips take a red tag and a half-red border, gain chips the yellow equivalents. A dropped capability is struck through.
@@ -345,7 +345,7 @@ A sticky window-fill bar with a slate bottom border: wordmark, live state (dot p
 
 ### Do:
 - **Do** take every colour from the `light-dark()` custom properties in `app.css`, so both themes stay in step.
-- **Do** give a new level or event its colour from the four letter colours by meaning: threat red for alert, setback yellow for gained, good-news blue for first seen, quiet grey otherwise.
+- **Do** give a new level or event its colour from the four letter colours by meaning: threat red for alert, setback yellow for gained, good-news blue for new and first seen, quiet grey otherwise.
 - **Do** keep corners square and borders at 1px, with the slate border on window frames and section line inside them.
 - **Do** make clickable text option blue at rest and menu yellow on hover, with the 2px yellow focus outline.
 - **Do** keep quiet rows quiet: faint level word, faint envelope, muted 500-weight title, no tint.
@@ -356,4 +356,4 @@ A sticky window-fill bar with a slate bottom border: wordmark, live state (dot p
 - **Don't** ship Ludeon textures, icons, fonts or art; colour values are the only thing borrowed.
 - **Don't** round corners or put levels in filled pills or badges.
 - **Don't** add shadows outside the details window.
-- **Don't** tint first-seen or quiet rows; only alert and gain rows get a fill.
+- **Don't** tint new, first-seen or quiet rows; only alert and gain rows get a fill.

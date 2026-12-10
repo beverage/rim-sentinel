@@ -75,6 +75,17 @@ def test_a_fresh_items_first_version_is_a_gain_and_an_old_ones_is_first():
     assert not e["new_item"] and e["level"] == "first" and e["events"] == []
     unknown = {**fresh, "items": {"title": "A mod"}}
     assert console.build_entry(unknown, None)["level"] == "first"
+    # A fresh item's first version with nothing to report is new, not first seen; with an alert
+    # it is an alert, still marked as a new item.
+    plain = {**fresh, "capabilities": {"namespace|AMod": "note"}}
+    e = console.build_entry(plain, None)
+    assert e["new_item"] and e["level"] == "new" and e["events"] == []
+    alerting = {**fresh, "capabilities": {"process|System.Diagnostics.Process": "alert"}}
+    e = console.build_entry(alerting, None)
+    assert e["new_item"] and e["level"] == "alert"
+    # Published more than FRESH_S before the upload: first seen.
+    late = {**plain, "items": {"title": "A mod", "created_at": "2026-12-02T09:59:59+00:00"}}
+    assert console.build_entry(late, None)["level"] == "first"
     # A later version of a fresh item is compared with its previous version as before.
     later = version(h="b", up="2026-12-09T11:00:00+00:00", caps=caps)
     later["items"] = fresh["items"]

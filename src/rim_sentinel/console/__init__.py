@@ -208,14 +208,17 @@ def pick_previous(row, versions):
     return max(older, key=lambda v: (ts(v["uploaded_at"]), v.get("scanned_at") or ""), default=None)
 
 
-def level(events, prev, scan):
+def level(events, prev, scan, new_item=False):
+    """The row's level. With no alert or gain, an item's first version is "new" when Steam
+    published the mod at most profile.FRESH_S before that upload (is_new_item), and "first" when
+    the mod is older and rim-sentinel is only meeting it now."""
     kinds = {k for k, _ in events}
     if "alert" in kinds:
         return "alert"
     if kinds:
         return "gain"
     if prev is None:
-        return "first"
+        return "new" if new_item else "first"
     if scan == "carried":
         return "carried"
     return "quiet"
@@ -258,7 +261,7 @@ def build_entry(row, prev, shared=None):
         "code_changed": None if prev is None else prev.get("code_digest") != row.get("code_digest"),
         "prev": {"hcontent": prev["hcontent"], "uploaded_at": prev.get("uploaded_at")} if prev else None,
         "dropped": sorted(set(prev.get("capabilities") or {}) - set(cur["keys"])) if prev else [],
-        "new_item": new_item, "events": events, "level": level(events, prev, row.get("scan")),
+        "new_item": new_item, "events": events, "level": level(events, prev, row.get("scan"), new_item),
     }
 
 

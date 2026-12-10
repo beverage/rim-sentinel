@@ -15,6 +15,7 @@ const KEEP = 1500;
 const LEVELS = {
   alert: { label: "Alert", tab: "Alerts" },
   gain: { label: "Gained", tab: "Gained" },
+  new: { label: "New", tab: "New" },
   first: { label: "First seen", tab: "First seen" },
   quiet: { label: "No gain", tab: null },
   carried: { label: "Code unchanged", tab: null },
@@ -23,6 +24,9 @@ const TABS = [
   { id: "all", label: "All", has: () => true },
   { id: "alert", label: "Alerts", has: (e) => e.level === "alert" },
   { id: "gain", label: "Gained", has: (e) => e.level === "gain" },
+  // Every newly published mod, whatever its level: one with an alert or a gain is listed under
+  // that tab as well.
+  { id: "new", label: "New", has: (e) => e.new_item },
   { id: "first", label: "First seen", has: (e) => e.level === "first" },
   { id: "quiet", label: "Quiet", has: (e) => e.level === "quiet" || e.level === "carried" },
 ];
@@ -415,6 +419,8 @@ function row(e) {
 function meta(e) {
   const m = el("div", "meta");
   const bits = [];
+  // An alert or gain row's level word does not say the mod is new; the meta line does.
+  if (e.new_item && e.level !== "new") bits.push("newly published");
   if (e.supported_versions.length) bits.push(e.supported_versions.join(" "));
   if (e.size != null) bits.push(bytes(e.size));
   if (e.files != null) bits.push(`${e.files} files, ${e.code_files ?? 0} code`);

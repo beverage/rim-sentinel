@@ -190,10 +190,16 @@ h2, h3 { text-wrap: balance; }
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
+  --bar-gap: 12px;
+  --search-min: 120px;
+  gap: var(--bar-gap);
 }
 
-.filters { display: flex; align-items: flex-end; gap: 3px; flex-wrap: wrap; }
+/* The search box narrows first; the tabs wrap only once it is at its minimum. */
+.filters {
+  display: flex; align-items: flex-end; gap: 3px; flex-wrap: wrap;
+  flex-shrink: 0; max-width: calc(100% - var(--search-min) - var(--bar-gap));
+}
 
 .tab {
   font: inherit;
@@ -234,7 +240,8 @@ h2, h3 { text-wrap: balance; }
   border-radius: 0;
   padding: 5px 9px;
   margin-bottom: 6px;
-  width: min(360px, 100%);
+  flex: 0 1 360px;
+  min-width: var(--search-min);
 }
 
 .search::placeholder { color: var(--faint); }
@@ -277,7 +284,7 @@ h2, h3 { text-wrap: balance; }
 
 .row.lvl-alert { --tone: var(--alert); background: var(--alert-fill); }
 .row.lvl-gain { --tone: var(--gain); background: var(--gain-fill); }
-.row.lvl-first { --tone: var(--first); }
+.row.lvl-new, .row.lvl-first { --tone: var(--first); }
 .row.sel {
   background: var(--selected);
   --muted: light-dark(#4f555c, #cfd2d6);
@@ -488,7 +495,7 @@ h2, h3 { text-wrap: balance; }
 .win-head { position: relative; padding: 16px 52px 10px 20px; border-bottom: 1px solid var(--rule); --tone: var(--neutral); }
 .win-head.lvl-alert { --tone: var(--alert); }
 .win-head.lvl-gain { --tone: var(--gain); }
-.win-head.lvl-first { --tone: var(--first); }
+.win-head.lvl-new, .win-head.lvl-first { --tone: var(--first); }
 .win-head h2 { margin: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
 .win-head .lvl { display: block; padding: 0; margin-top: 3px; }
 .win-head .pkg { display: block; margin-top: 2px; }
@@ -571,10 +578,10 @@ h2, h3 { text-wrap: balance; }
 @media (max-width: 720px) {
   .wrap { padding: 10px 10px 60px; }
   .board-bar { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
-  .filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 2px; padding-bottom: 1px; margin-bottom: -1px; }
+  .filters { max-width: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 2px; padding-bottom: 1px; margin-bottom: -1px; }
   .tab { padding: 5px 9px 6px; gap: 5px; flex: none; }
   .tab[aria-pressed="true"] { padding-bottom: 7px; }
-  .search { width: 100%; margin-bottom: 0; }
+  .search { flex: none; width: 100%; margin-bottom: 0; }
   .row {
     grid-template-columns: 16px auto minmax(0, 1fr) auto;
     align-items: baseline;
