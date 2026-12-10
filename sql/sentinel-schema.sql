@@ -27,6 +27,7 @@ create table if not exists sentinel.events (
                       'new-host',         -- web addresses the last version did not name
                       'new-assembly',     -- dll or exe names the last version did not ship
                       'repost',           -- a fresh item sharing a packageId or namespace with an older item by another creator
+                      'creator-files',    -- a fresh item's keys whose files its own creator already ships in an older item
                       'bundle',           -- bundled interpreter files that match no upstream release
                       'bundle-unchecked'  -- bundled interpreter files the bundle check could not compare
                     )),
@@ -41,6 +42,20 @@ create table if not exists sentinel.events (
   unique (workshop_id, hcontent, kind, rules),
   foreign key (workshop_id, hcontent) references mods.versions (workshop_id, hcontent) on delete cascade
 );
+
+-- A table made before 'creator-files' was a kind: replace its kind check, whatever it is named.
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'sentinel.events'::regclass and contype = 'c'
+             and pg_get_constraintdef(oid) like '%first-code%' loop
+    execute format('alter table sentinel.events drop constraint %I', c);
+  end loop;
+end $$;
+alter table sentinel.events add constraint events_kind_check check (kind in (
+  'alert', 'first-code', 'gain', 'new-host', 'new-assembly', 'repost', 'creator-files', 'bundle',
+  'bundle-unchecked'));
 
 create index if not exists events_raised on sentinel.events (raised_at desc);
 create index if not exists events_item on sentinel.events (workshop_id, raised_at desc);

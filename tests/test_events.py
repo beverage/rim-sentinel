@@ -1,6 +1,8 @@
 """Events as the sentinel schema keeps them, the run record, and what a run does after downtime."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +51,25 @@ def test_summaries_say_what_changed_in_plain_words():
         "The Python bundled with this version holds 4 files no official release published.")
     assert events.summary("repost", ["package|a.b|Old Mod (7)", "namespace|A|Old Mod (7)"], None) == (
         "This new mod shares a package id or a code namespace with an older mod by another author: Old Mod (7).")
+
+
+def test_a_creator_files_event_names_the_older_mods_that_hold_its_files():
+    detail = {"items": [{"id": 11, "title": "Old A", "files": 3}, {"id": 12, "title": "Old B", "files": 1}]}
+    assert events.summary("creator-files", ["process|System.Diagnostics.Process"], None, detail) == (
+        "This new mod's first version has capabilities whose files are byte for byte in older mods by the "
+        "same creator (11, 12): it can start other programs.")
+
+
+def test_every_kind_a_scan_raises_is_one_the_schema_accepts():
+    sql = (Path(__file__).resolve().parents[1] / "sql" / "sentinel-schema.sql").read_text(encoding="utf-8")
+    lists = [set(re.findall(r"'([a-z-]+)'", part.split("))", 1)[0]))
+             for part in sql.split("check (kind in (")[1:]]
+    assert len(lists) == 2 and lists[0] == lists[1]  # the new table's check and the one that replaces an old table's
+    raised = {"alert", "gain", "new-host", "new-assembly", "first-code", "repost", "creator-files", "bundle",
+              "bundle-unchecked"}
+    assert raised == lists[0]
+    for kind in raised:
+        assert "raised a" not in events.summary(kind, ["process|X"], None, {"count": 1})
 
 
 def test_a_class_without_words_is_still_named():

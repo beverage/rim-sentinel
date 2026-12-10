@@ -106,6 +106,11 @@ def summary(kind, keys, previous, detail=None):
         return f"{this} ships program files the last version did not: {listing(keys)}."
     if kind == "first-code":
         return f"{this} is the first version of the mod to ship code."
+    if kind == "creator-files":
+        older = [str(it["id"]) for it in detail.get("items") or [] if it.get("id")]
+        where = f"older mods by the same creator ({listing(older, 3)})" if older else "an older mod by the same creator"
+        return (f"This new mod's first version has capabilities whose files are byte for byte in {where}: "
+                f"it {joined(capability_phrases(keys))}.")
     if kind == "repost":
         others = sorted({k.split("|", 2)[2] for k in keys if k.count("|") >= 2})
         return ("This new mod shares a package id or a code namespace with an older mod by another author: "
