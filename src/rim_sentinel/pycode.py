@@ -237,6 +237,17 @@ def read(data):
     return {"minor": minor, "full": full, "shape": shape}
 
 
+def read_member(data, minor):
+    """{"minor", "full", "shape"} for a PyInstaller archive member: marshal code with no .pyc
+    header, compiled by Python 3.`minor`, or a whole .pyc."""
+    if data[2:4] == b"\r\n":
+        return read(data)
+    if minor is None:
+        raise PycError("no .pyc header, and the archive names no Python")
+    full, shape = digests(data, minor)
+    return {"minor": minor, "full": full, "shape": shape}
+
+
 def compile_lib(lib):
     """{"version", "levels": {"0": {"a/b.pyc": [full, shape]}, ...}} for the .py files under the
     CPython Lib folder `lib`, compiled by the Python running this."""

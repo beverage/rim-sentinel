@@ -12,7 +12,7 @@ import zipfile
 
 import pytest
 
-from rim_sentinel import bundle, cli, pycode
+from rim_sentinel import archives, bundle, cli, frozen, pycode
 from rim_sentinel.bundle import BundleError, NotFound
 from rim_sentinel.fetch import ManifestFile
 
@@ -885,3 +885,70 @@ def test_the_compiler_picks_the_release_or_the_closest_one_uv_offers(tmp_path, m
     assert calls[:3] == [["python", "list"], ["python", "install"], ["python", "find"]]
     with pytest.raises(BundleError, match="final release"):
         bundle.UvCompiler(tmp_path)("3.13.0rc1", 60)
+
+
+# ---- the PYZ archive: every other module the app imports ------------------------------------------
+
+PYZ_PATH = "App/App.exe.pyinstaller/PYZ.pyz"
+PYZ_MEMBERS = {"os": STDLIB["os.py"], "encodings": STDLIB["encodings/__init__.py"],
+               "encodings.ascii": STDLIB["encodings/ascii.py"], "launcher": "HOST = 'example.org'\n"}
+
+
+def frozen_pyz(tmp_path, members=PYZ_MEMBERS, magic=importlib.util.MAGIC_NUMBER):
+    """The app's exe with a PYZ of `members` ({dotted name: source}, compiled here, stored as
+    PyInstaller stores them: marshal code with no .pyc header), laid out as a scan lays it out."""
+    mod = tmp_path / "frozen"
+    pyz = {name: marshal.dumps(compile(src, name, "exec", dont_inherit=True)) for name, src in members.items()}
+    (mod / "App").mkdir(parents=True)
+    (mod / "App/App.exe").write_bytes(frozen.pack([("main", "s", b"x"), ("PYZ.pyz", "z", pyz)], magic=magic))
+    inner = {}
+    archives.lay_out(mod, [], 10**6, tmp_path / "held", inner)
+    assert PYZ_PATH in inner and f"{PYZ_PATH}/encodings.ascii.pyc" not in inner
+    return bundle.read_libraries(mod, sorted(inner))
+
+
+def test_a_pyz_archives_standard_library_modules_are_compared_and_the_apps_own_counted(tmp_path):
+    libs = frozen_pyz(tmp_path)
+    assert libs[PYZ_PATH]["kind"] == "pyz" and "error" not in libs[PYZ_PATH]["modules"]["os.pyc"]
+    report = check_frozen(tmp_path, {**library(tmp_path), **libs})
+    (rt,) = report["runtimes"]
+    zip_, pyz = rt["library"]["libraries"]
+    assert zip_["identical"] == 3
+    # os, the package encodings (encodings/__init__.py) and encodings.ascii; launcher is the app's.
+    assert (pyz["path"], pyz["modules"], pyz["identical"], pyz["own"], pyz["differ"]) == (PYZ_PATH, 3, 3, 1, [])
+    assert rt["differ"] == [] and PYZ_PATH not in rt["unaccounted"].get("other", [])
+    assert "3 standard library modules of 4" in bundle.render("1", "h", report, {})
+
+
+def test_a_changed_standard_library_module_in_the_pyz_is_named(tmp_path):
+    members = dict(PYZ_MEMBERS, os=PYZ_MEMBERS["os"].replace('sep = "/"', 'sep = "/"\nimport socket'))
+    report = check_frozen(tmp_path, frozen_pyz(tmp_path, members))
+    (rt,) = report["runtimes"]
+    (pyz,) = [one for one in rt["library"]["libraries"] if one["path"] == PYZ_PATH]
+    assert pyz["differ"] == ["os.pyc"] and rt["differ"] == [f"{PYZ_PATH}/os.pyc"]
+    found = bundle.problems(report, bundle.manifest_index(frozen_app()))
+    assert found[f"{PYZ_PATH}/os.pyc"][0] == "differs from upstream"
+
+
+def test_a_pyz_whose_archive_names_no_python_is_not_read(tmp_path):
+    libs = frozen_pyz(tmp_path, magic=bytes(4))
+    assert libs[PYZ_PATH]["modules"]["os.pyc"]["error"] == "no .pyc header, and the archive names no Python"
+    (rt,) = check_frozen(tmp_path, libs)["runtimes"]
+    (pyz,) = [one for one in rt["library"]["libraries"] if one["path"] == PYZ_PATH]
+    assert (pyz["unread"], pyz["own"], pyz["differ"]) == (["encodings.ascii.pyc", "encodings.pyc", "os.pyc"], 1, [])
+
+
+def test_a_pyz_goes_to_the_runtime_in_its_app_or_beside_it():
+    def rt(root, pyver="3.11"):
+        return bundle.Runtime(root=root, site=None, pyver=pyver)
+
+    def lib(minor):
+        return {"kind": "pyz", "modules": {"a.pyc": {"minor": minor}}}
+
+    one_file = "Bin/App.exe.pyinstaller/PYZ.pyz"
+    beside = "Bin/Two.exe.pyinstaller/PYZ-00.pyz"
+    runtimes = [rt("Bin/App.exe.pyinstaller"), rt("Bin/_internal", "3.10"), rt("Bin/_py312", "3.12"),
+                bundle.Runtime(root=None, site="Bin/Lib/site-packages")]
+    assert bundle.pyz_runtimes(runtimes, {one_file: lib(11), beside: lib(12), "x/base_library.zip": {"modules": {}}}) == \
+        {one_file: 0, beside: 2}
+    assert bundle.pyz_runtimes([rt("Other/_internal")], {beside: lib(12)}) == {}

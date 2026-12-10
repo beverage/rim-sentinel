@@ -109,7 +109,7 @@ def test_an_encrypted_pyz_is_an_alert_and_a_damaged_entry_is_for_review(tmp_path
 def build_with_raw_pyz(entries, pyz):
     """pack(), with a PYZ given as bytes rather than built from a dict."""
     real = frozen.pack_pyz
-    frozen.pack_pyz = lambda members: pyz
+    frozen.pack_pyz = lambda members, magic: pyz
     try:
         return frozen.pack(entries + [("PYZ.pyz", "z", {})])
     finally:
@@ -123,3 +123,10 @@ def test_an_app_writes_against_the_versions_budget(tmp_path):
     assert (mod / "a.exe.pyinstaller/data/big.bin").stat().st_size == archives.HEAD
     assert "a.exe.pyinstaller/data/big.bin" not in inner
     assert ("review", "entry past the version's limit, read in part") in {(f["Tier"], f["What"]) for f in findings}
+
+
+def test_the_python_that_compiled_a_pyz_is_read_from_its_header():
+    import importlib.util
+    data = frozen.pack([("main", "s", b"x"), ("PYZ-00.pyz", "z", {"a": b"x"})], magic=importlib.util.MAGIC_NUMBER)
+    assert frozen.pyz_magics(data, frozen.find(data)) == {"PYZ-00.pyz": int.from_bytes(importlib.util.MAGIC_NUMBER[:2], "little")}
+    assert frozen.pyz_magics(app(), frozen.find(app())) == {}

@@ -16,7 +16,9 @@ compiled on the build machine, is in no upstream archive. Its modules are read w
 is at hand (read_libraries, pycode.py) and compared with CPython's source of the interpreter's
 version from python.org, compiled at each optimisation level by that release, or by the closest
 release of its minor version that uv offers when it has no build of that one (pycode.py says what
-a module whose instructions alone differ is then taken for).
+a module whose instructions alone differ is then taken for). The app's PYZ archive, which holds
+every other module it imports, is compared the same way, its members with a standard library name
+only: the rest are the app's own and its packages', which no CPython source holds.
 
 What is left over is the point of the check: files no upstream archive put there.
 """
@@ -30,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -43,7 +46,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import pycode
+from . import frozen, pycode
 
 # Steam's manifest gives an empty file an all-zero SHA-1.
 EMPTY_SHA1 = hashlib.sha1(b"").hexdigest()
@@ -88,8 +91,10 @@ NOT_INSTALLED = {"tests", "test", "testing", "docs", "doc", "examples", "example
 
 
 LIBRARY = "base_library.zip"   # PyInstaller's archive of the standard library it starts with
+PYZ_SUFFIX = ".pyz"             # PyInstaller's archive of every other module, in X.exe.pyinstaller/
 MAX_LIBRARY_MODULES = 5000
 MAX_PYC = 16 << 20
+MAX_FROZEN = 512 << 20          # as archives.py: a larger program was not opened
 COMPILE_S = 900                 # most one compile of a standard library may take
 
 
@@ -554,26 +559,61 @@ def compile_stdlib(data, python, version, timeout, work=None):
     return out
 
 
+def library_kind(path):
+    """"zip" for a base_library.zip, "pyz" for a PYZ archive archives.py laid out from a PyInstaller
+    app (X.exe.pyinstaller/PYZ.pyz), else None."""
+    parts = path.lower().rsplit("/", 2)
+    if parts[-1] == LIBRARY:
+        return "zip"
+    if parts[-1].endswith(PYZ_SUFFIX) and len(parts) > 1 and parts[-2].endswith(".pyinstaller"):
+        return "pyz"
+    return None
+
+
+def pyz_minor(root, path):
+    """The minor version of the Python that compiled the PYZ at `path`, from its magic number in
+    the app beside X.exe.pyinstaller/, or None."""
+    app, name = path.rsplit("/", 1)
+    exe = root / app[:-len(".pyinstaller")]
+    try:
+        if exe.stat().st_size > MAX_FROZEN:
+            return None
+        data = exe.read_bytes()
+        pos = frozen.find(data)
+        magics = frozen.pyz_magics(data, pos) if pos >= 0 else {}
+    except (OSError, frozen.FrozenError, struct.error):
+        return None
+    magic = next((m for n, m in magics.items() if n.lower() == name.lower()), None)
+    if magic is None and len(magics) == 1:
+        magic = next(iter(magics.values()))
+    return None if magic is None else pycode.minor_of(magic)
+
+
 def read_libraries(root, paths):
-    """{path: {"modules": {"a/b.pyc": pycode.read() or {"error": why}}}} for each base_library.zip
-    among `paths` that archives.py opened under `root` (it writes an opened zip as a folder of its
-    entries). Read while the download is at hand; the bundle check runs after it is gone."""
+    """{path: {"kind", "modules": {"a/b.pyc": pycode.read() or {"error": why}}}} for each
+    base_library.zip and PYZ archive among `paths` that archives.py opened under `root` (it writes
+    an opened archive as a folder of its entries; a PYZ's modules as dotted names, "a.b.pyc").
+    Read while the download is at hand; the bundle check runs after it is gone."""
     out = {}
     for p in paths:
-        folder = root / p
-        if p.rsplit("/", 1)[-1].lower() != LIBRARY or not folder.is_dir():
+        kind, folder = library_kind(p), root / p
+        if kind is None or not folder.is_dir():
             continue
+        found = sorted(folder.rglob("*.pyc"))
+        minor = pyz_minor(root, p) if kind == "pyz" else None
         mods = {}
-        for f in sorted(folder.rglob("*.pyc"))[:MAX_LIBRARY_MODULES]:
+        for f in found[:MAX_LIBRARY_MODULES]:
             rel = f.relative_to(folder).as_posix()
             try:
                 if f.stat().st_size > MAX_PYC:
                     mods[rel] = {"error": "too large to read"}
+                elif kind == "pyz":
+                    mods[rel] = pycode.read_member(f.read_bytes(), minor)
                 else:
                     mods[rel] = pycode.read(f.read_bytes())
             except (OSError, pycode.PycError) as e:
                 mods[rel] = {"error": str(e)[:200]}
-        out[p] = {"modules": mods}
+        out[p] = {"kind": kind, "modules": mods, "left_out": max(0, len(found) - MAX_LIBRARY_MODULES)}
     return out
 
 
@@ -891,37 +931,76 @@ def runtime_version(rt):
     return m.group(1) if m else None
 
 
-def check_library(rt, index, up, libraries, matched, differ):
-    """Compare each base_library.zip beside a runtime's interpreter, module by module, with
-    CPython's standard library of the interpreter's version (read_libraries, pycode.py). The zip
-    is identical when every module is; a module that differs, is in no standard library or was
-    built for another Python is named on its own, under the zip's path."""
+def pyz_runtimes(runtimes, libraries):
+    """{PYZ path: runtime index}: each PYZ archive goes to the runtime inside its app's archive
+    (a one-file build) or holding the app (an old one-folder build), else to the one in a folder
+    beside the app (_internal/, or the folder a build names), the one whose Python built its
+    modules first."""
+    out = {}
+    for path, lib in (libraries or {}).items():
+        if lib.get("kind") != "pyz":
+            continue
+        i = owner(path, runtimes)
+        if i is None or runtimes[i].root is None:
+            app = path.rsplit("/", 1)[0]
+            beside = app.rsplit("/", 1)[0] if "/" in app else ""
+            near = [j for j, rt in enumerate(runtimes)
+                    if rt.root and (rt.root.rsplit("/", 1)[0] if "/" in rt.root else "") == beside]
+            minors = Counter(m.get("minor") for m in lib["modules"].values() if "minor" in m)
+            pyver = f"3.{minors.most_common(1)[0][0]}" if minors else None
+            near.sort(key=lambda j: runtimes[j].pyver != pyver)
+            i = near[0] if near else None
+        if i is not None:
+            out[path] = i
+    return out
+
+
+def check_library(rt, index, up, libraries, matched, differ, pyz=()):
+    """Compare each base_library.zip beside a runtime's interpreter, and each PYZ archive of an app
+    it runs (`pyz`, from pyz_runtimes), module by module with CPython's standard library of the
+    interpreter's version (read_libraries, pycode.py). A zip is identical when every module is; a
+    module that differs, or a zip's that is in no standard library or was built for another
+    Python, is named on its own, under its archive's path. A PYZ member with no standard library
+    name is the app's own and only counted."""
     if rt.root is None:
         return None
     prefix = f"{rt.root}/" if rt.root else ""
     here = sorted(p for p in index if p.startswith(prefix) and p[len(prefix):].lower() == LIBRARY)
+    here += sorted(pyz)
     if not here:
         return None
     version = runtime_version(rt)
     if version is None:
         return {"status": "not checked: the interpreter's exact version is not known", "files": len(here)}
-    unread = [p for p in here if p not in (libraries or {})]
+    libraries = libraries or {}
+    unread = [p for p in here if p not in libraries]
     if len(unread) == len(here):
         return {"status": "not checked: its modules were not read while the download was at hand", "files": len(here)}
     ref = up.stdlib_bytecode(version)
     used, minor = ref["version"], int(version.split(".")[1])
+    known = set().union(*ref["levels"].values())
     report = {"status": "checked", "source": f"CPython {version} source from python.org", "compiler": used,
               "files": len(here), "libraries": [{"path": p, "status": "modules not read"} for p in unread]}
     for path in (p for p in here if p not in unread):
-        mods = libraries[path]["modules"]
+        lib = libraries[path]
+        kind, mods = lib.get("kind", "zip"), lib["modules"]
+        if kind == "pyz":
+            # "a.b.pyc" is a/b.pyc or the package a/b/__init__.pyc, whichever the library has.
+            names = {}
+            for rel in mods:
+                stem = rel[:-4].replace(".", "/")
+                names[rel] = next((c for c in (f"{stem}.pyc", f"{stem}/__init__.pyc") if c in known), None)
+        else:
+            names = {rel: rel for rel in mods}
+        compared = {rel: ref_rel for rel, ref_rel in names.items() if ref_rel is not None or kind == "zip"}
         # PyInstaller compiles at its build's optimisation level: the level most modules match.
         level = max(sorted(ref["levels"]), key=lambda lv: sum(
-            ref["levels"][lv].get(rel, [None])[0] == m.get("full") for rel, m in mods.items()))
+            ref["levels"][lv].get(ref_rel, [None])[0] == mods[rel].get("full") for rel, ref_rel in compared.items()))
         table = ref["levels"][level]
         same = compiler = 0
         diff, bad = [], []
-        for rel, m in sorted(mods.items()):
-            want = table.get(rel)
+        for rel, ref_rel in sorted(compared.items()):
+            m, want = mods[rel], table.get(ref_rel)
             if "error" in m:
                 bad.append(rel)
             elif m["minor"] != minor or want is None:
@@ -933,13 +1012,20 @@ def check_library(rt, index, up, libraries, matched, differ):
             else:
                 diff.append(rel)
         label = f"CPython {version} standard library, compiled by {used} at optimisation level {level}"
-        if diff:
-            for key in (path, *(f"{path}/{rel}" for rel in diff)):
-                differ.setdefault(key, label)
-        elif mods and not bad:
+        keys = [f"{path}/{rel}" for rel in diff]
+        if kind == "zip" and diff:
+            keys.insert(0, path)
+        for key in keys:
+            differ.setdefault(key, label)
+        if kind == "zip" and mods and not diff and not bad:
             matched.setdefault(path, label)
-        report["libraries"].append({"path": path, "optimize": int(level), "modules": len(mods), "identical": same,
-                                    "compiler_only": compiler, "differ": diff[:200], "unread": bad[:200]})
+        one = {"path": path, "kind": kind, "optimize": int(level), "modules": len(compared), "identical": same,
+               "compiler_only": compiler, "differ": diff[:200], "unread": bad[:200]}
+        if kind == "pyz":
+            one["own"] = len(mods) - len(compared)
+        if lib.get("left_out"):
+            one["left_out"] = lib["left_out"]
+        report["libraries"].append(one)
     return report
 
 
@@ -1008,6 +1094,7 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
     index = manifest_index(files)
     up = Upstream(get or get_bytes, cache, deadline, compiler)
     runtimes = find_runtimes(index)
+    pyz = pyz_runtimes(runtimes, libraries)
     mine, outside = [[] for _ in runtimes], 0
     for p in index:
         i = owner(p, runtimes)
@@ -1015,7 +1102,7 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
             outside += 1
         else:
             mine[i].append(p)
-    for rt, paths in zip(runtimes, mine, strict=True):
+    for n, (rt, paths) in enumerate(zip(runtimes, mine, strict=True)):
         matched, differ = {}, {}
         log(f"runtime {where(rt.root, rt.site)}: Python {rt.pyver or '?'} {rt.platform or ''}")
         try:
@@ -1033,7 +1120,7 @@ def check(files, get=None, cache=None, build=None, log=lambda msg: None, bytecod
         if ucrt is not None:
             rt.report["ucrt"] = ucrt
         try:
-            library = check_library(rt, index, up, libraries, matched, differ)
+            library = check_library(rt, index, up, libraries, matched, differ, [p for p, i in pyz.items() if i == n])
         except Unreachable as e:
             library = {"status": f"not checked: {e}", "retry": True}
         except BundleError as e:
@@ -1135,12 +1222,15 @@ def render(item, hcontent, report, sizes, limit=40):
                 if "modules" not in one:
                     lines.append(f"  {one['path']}: {one['status']}")
                     continue
-                lines.append(f"  {one['path']}: {one['modules']} modules against {lib['source']}, compiled by "
+                what = (f"{one['modules']} standard library modules of {one['modules'] + one['own']}"
+                        if one.get("kind") == "pyz" else f"{one['modules']} modules")
+                lines.append(f"  {one['path']}: {what} against {lib['source']}, compiled by "
                              f"{lib['compiler']} at level {one['optimize']}: {one['identical']} identical, "
                              f"{one['compiler_only']} differ in instructions alone (compiler), {len(one['differ'])} differ, "
-                             f"{len(one['unread'])} not read")
+                             f"{len(one['unread'])} not read" + (f", {one['left_out']} past the limit, not read"
+                                                                 if one.get("left_out") else ""))
         elif lib:
-            lines.append(f"  {LIBRARY} ({lib['files']} files): {lib['status']}")
+            lines.append(f"  PyInstaller standard library ({lib['files']} archives): {lib['status']}")
         if rt["site"] is None:
             lines.append("  packages: no site-packages folder")
         else:

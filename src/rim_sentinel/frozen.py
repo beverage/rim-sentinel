@@ -91,6 +91,31 @@ def entries(data, pos):
     return out
 
 
+def pyz_magics(data, pos):
+    """{name: the Python magic number} for each PYZ entry of the archive: the members are marshal
+    code with no .pyc header, and this is the one place the Python that compiled them is named."""
+    _, length, toc, toc_len, _, _ = COOKIE.unpack_from(data, pos)
+    start = pos + COOKIE.size - length
+    p, end, out = start + toc, start + toc + toc_len, {}
+    while p + ENTRY.size <= end:
+        size, off, stored, _, compressed, kind = ENTRY.unpack_from(data, p)
+        if size < ENTRY.size:
+            raise FrozenError("table of contents damaged")
+        name = data[p + ENTRY.size:p + size].split(b"\0", 1)[0].decode("utf-8", "replace")
+        p += size
+        if kind.decode("latin-1") not in PYZ or start + off + stored > pos:
+            continue
+        head = data[start + off:start + off + min(stored, 64)]
+        if compressed:
+            try:
+                head = zlib.decompressobj().decompress(data[start + off:start + off + stored], 8)
+            except zlib.error:
+                continue
+        if head[:4] == b"PYZ\0" and len(head) >= 8:
+            out[name] = int.from_bytes(head[4:6], "little")
+    return out
+
+
 def inflate(blob, limit):
     """(bytes, None), or (None, why) for data that is not zlib or unpacks past `limit`."""
     try:
@@ -197,13 +222,14 @@ def read_marshal(data, pos):
     return value()
 
 
-def pack(entries, pylib="python311.dll", head=b"MZ" + bytes(62)):
+def pack(entries, pylib="python311.dll", head=b"MZ" + bytes(62), magic=bytes(4)):
     """A program with a PyInstaller archive appended, for tests and the canary: `entries` are
-    (name, type code, data); PYZ entries take a dict of {module: data} as their data."""
+    (name, type code, data); PYZ entries take a dict of {module: data} as their data, and carry
+    the Python magic `magic`."""
     body, toc = bytearray(), bytearray()
     for name, kind, data in entries:
         if kind in PYZ:
-            data = pack_pyz(data)
+            data = pack_pyz(data, magic)
         stored = zlib.compress(data) if kind not in PYZ else data
         raw = name.encode() + b"\0"
         raw += b"\0" * (-(ENTRY.size + len(raw)) % 16)
@@ -215,11 +241,11 @@ def pack(entries, pylib="python311.dll", head=b"MZ" + bytes(62)):
     return head + archive + cookie
 
 
-def pack_pyz(members):
+def pack_pyz(members, magic=bytes(4)):
     import marshal
     body, toc = bytearray(), []
     for name, data in members.items():
         stored = zlib.compress(data)
         toc.append((name, (0, 12 + len(body), len(stored))))
         body += stored
-    return b"PYZ\0" + bytes(4) + struct.pack("!i", 12 + len(body)) + bytes(body) + marshal.dumps(toc)
+    return b"PYZ\0" + magic + struct.pack("!i", 12 + len(body)) + bytes(body) + marshal.dumps(toc)

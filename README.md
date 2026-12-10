@@ -385,7 +385,12 @@ runtime's folder), or by a `site-packages` folder, and checked in two parts:
   some releases (3.11.0, for one), and then the closest release of the same minor version
   compiles it, and a module whose instructions alone differ, every name, constant and variable
   matching, is put down to the compiler and counted apart. A module that differs otherwise, or
-  that no standard library holds, is listed under the zip's path. uv keeps its Pythons under
+  that no standard library holds, is listed under the zip's path. The app's PYZ archive, which
+  holds every other module it imports, is compared the same way, but only its members with a
+  standard library name: the rest are the app's own code and its packages, which are counted and
+  left to the scan. PyInstaller stores those members with no `.pyc` header, so the Python that
+  compiled them is read from the PYZ's own header in the app. A PYZ goes with the runtime in its
+  app (a one-file build) or in a folder beside it (`_internal/`). uv keeps its Pythons under
   `python/` in the data folder. `rim-sentinel bundle` downloads nothing of the mod, so it lists
   the zip;
 - the Universal C Runtime beside a Windows interpreter (`ucrtbase.dll` and its
