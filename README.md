@@ -123,6 +123,7 @@ rim-sentinel rescan ITEM...          scan each item's newest version again, afte
 rim-sentinel bundle ITEM [--hcontent H] [--manifest FILE] [--build YYYYMMDD] [--bytecode]
                                      compare a bundled Python with upstream (below)
 rim-sentinel sync                    send finished versions to Supabase
+rim-sentinel sizes [--dry-run]       fill file_size for versions Supabase holds without one
 rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
 rim-sentinel report [--day YYYY-MM-DD]
 rim-sentinel status
@@ -241,8 +242,9 @@ a mod database built from what each upload says about itself. `sql/mods-schema.s
 
 - `mods.items`: one row per Workshop item, with its title, creator's Steam id, dates and newest
   version;
-- `mods.versions`: one row per upload, with its About.xml fields, file counts, a digest of its
-  code files and its capability keys;
+- `mods.versions`: one row per upload, with its About.xml fields, file counts, size in bytes
+  (`file_size`, as Steam's listing gave it when the version was queued), a digest of its code
+  files and its capability keys;
 - `mods.packages`: a view listing every item that declares each packageId. Continuations and
   re-uploads share packageIds, so one packageId can have several items.
 
@@ -253,6 +255,10 @@ secret key and project members can read it.
 To set it up, run the file in the project's SQL editor, then add `mods` to the Data API's
 exposed schemas and save. Until both are done, runs log why and keep every version for a later
 send.
+
+The file is safe to run again: it only adds what an older schema lacks. `file_size` came after
+the first versions were sent; `rim-sentinel sizes` fills it in for those, from local state, else
+from Steam's current record of the item, which can size only the item's current version.
 
 ## Limits
 

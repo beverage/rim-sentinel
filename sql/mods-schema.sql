@@ -40,6 +40,7 @@ create table if not exists mods.versions (
   about_parse        text,               -- ok | fallback | missing | too large
   -- From the version's file list and rim-sentinel's scan of its code.
   files              integer,            -- every file in the version
+  file_size          bigint,             -- the version's size in bytes, as Steam's listing gave it
   code_files         integer,            -- files that can hold code (not art, sound, text, archives)
   code_digest        text,               -- sha256 over the code files' paths and SHA-1s
   capabilities       jsonb,              -- {"network|System.Net.Http.HttpClient": "review", ...}
@@ -49,6 +50,9 @@ create table if not exists mods.versions (
   scanned_at         timestamptz,
   primary key (workshop_id, hcontent)
 );
+
+-- A schema made before file_size existed gains it here.
+alter table mods.versions add column if not exists file_size bigint;
 
 create index if not exists versions_package_id on mods.versions (package_id);
 create index if not exists versions_newest on mods.versions (workshop_id, uploaded_at desc);

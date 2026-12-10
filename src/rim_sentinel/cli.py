@@ -14,6 +14,7 @@
                                          read their headers
     rim-sentinel about [--limit N]       read About.xml for versions scanned before it was read
     rim-sentinel sync                    send finished versions to the mods schema in Supabase
+    rim-sentinel sizes [--dry-run]       fill file_size in Supabase for versions sent without it
     rim-sentinel selftest                scan the canary mod; exit 3 unless it trips what it should
     rim-sentinel report [--day YYYY-MM-DD]
     rim-sentinel status
@@ -169,6 +170,24 @@ def sync(cfg, store, remote_db):
         say(cfg, f"supabase: send stopped: {e}; {store.unsynced_count()} versions wait for a later run")
 
 
+def sizes(cfg, store, remote_db, dry_run=False):
+    """Fill file_size for versions in Supabase that lack it: from local state, else from Steam."""
+    if remote_db is None:
+        return 1
+    details = (lambda ids: steam.details(cfg.api_key, ids)) if cfg.api_key else None
+    try:
+        found, source, left = remote.backfill_sizes(store, remote_db, details, write=not dry_run)
+    except (remote.RemoteError, steam.SteamError) as e:
+        say(cfg, f"sizes: stopped: {e}")
+        return 1
+    say(cfg, f"sizes: {'would fill' if dry_run else 'filled'} {len(found)} versions ({source['local']} from local "
+             f"state, {source['steam']} from Steam); {len(left)} left"
+             + ("" if cfg.api_key else " (no Steam Web API key, so local state only)"))
+    for i, h in left[:20]:
+        print(f"  no size: {i} {h} (not in local state, and not the item's current version on Steam)")
+    return 0
+
+
 def bundle_check(cfg, store, args):
     """Print and keep the bundle check of one version; the manifest comes from Steam unless given."""
     if not re.fullmatch(r"[0-9]+", args.item):
@@ -262,6 +281,8 @@ def main(argv=None):
     bu.add_argument("--build", type=digits(8), help="python-build-standalone build date, if the BUILD file's hash names none")
     bu.add_argument("--bytecode", action="store_true", help="fetch the unmatched .pyc caches and read their headers")
     sub.add_parser("sync")
+    sz = sub.add_parser("sizes")
+    sz.add_argument("--dry-run", action="store_true", help="count what would be filled, write nothing")
     sub.add_parser("selftest")
     rp = sub.add_parser("report")
     rp.add_argument("--day", default=None)
@@ -314,6 +335,8 @@ def main(argv=None):
                 say(cfg, f"about: read {n}; {len(store.missing_about(100000))} still to read")
             elif args.cmd == "sync":
                 sync(cfg, store, connect(cfg))
+            elif args.cmd == "sizes":
+                return sizes(cfg, store, connect(cfg), args.dry_run)
             elif args.cmd == "baseline":
                 if not cfg.api_key:
                     raise SystemExit("no Steam Web API key")

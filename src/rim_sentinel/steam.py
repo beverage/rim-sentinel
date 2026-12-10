@@ -20,6 +20,7 @@ import urllib.request
 
 APPID = 294100
 QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
+DETAILS = "https://api.steampowered.com/IPublishedFileService/GetDetails/v1/"
 BY_LAST_UPDATE = 21
 BY_PUBLICATION = 1
 BY_SUBSCRIPTIONS = 9
@@ -44,7 +45,7 @@ def http_get(url, timeout=30, tries=4):
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             last = type(e).__name__
         time.sleep(min(30, 3 * 2**attempt))
-    raise SteamError(f"QueryFiles failed: {last}")
+    raise SteamError(f"Steam Web API failed: {last}")
 
 
 def normalize(d):
@@ -109,6 +110,20 @@ def recent(key, since, margin=3600, max_pages=60, get=http_get):
             cursor = nxt
         pages += read
     return list(out.values()), pages
+
+
+def details(key, ids, get=http_get, chunk=100):
+    """The current record of each item, by id; an item Steam does not return is left out."""
+    out, ids = {}, sorted({str(i) for i in ids})
+    for i in range(0, len(ids), chunk):
+        q = {"key": key}
+        q.update({f"publishedfileids[{n}]": x for n, x in enumerate(ids[i:i + chunk])})
+        resp = get(f"{DETAILS}?{urllib.parse.urlencode(q)}").get("response", {})
+        for d in resp.get("publishedfiledetails", []):
+            if d.get("result", 1) == 1:
+                it = normalize(d)
+                out[it["id"]] = it
+    return out
 
 
 def top(key, n, get=http_get):

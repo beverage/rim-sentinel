@@ -66,3 +66,18 @@ def test_scannable_drops_collections_and_empty_content():
     assert steam.scannable(steam.normalize(raw(1, 5)))
     assert not steam.scannable(steam.normalize(raw(1, 5, file_type=2)))
     assert not steam.scannable(steam.normalize(raw(1, 5, hcontent="0")))
+
+
+def test_details_asks_by_id_in_chunks_and_drops_what_steam_does_not_return():
+    asked = []
+
+    def get(url):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        ids = [v[0] for k, v in sorted(q.items()) if k.startswith("publishedfileids")]
+        asked.append(ids)
+        return {"response": {"publishedfiledetails": [
+            raw(int(i), 50) if i != "7" else {"publishedfileid": "7", "result": 9} for i in ids]}}
+
+    got = steam.details("k", ["5", "6", "7", 5], get=get, chunk=2)
+    assert asked == [["5", "6"], ["7"]]
+    assert sorted(got) == ["5", "6"] and got["5"]["file_size"] == 1000 and got["6"]["hcontent"] == "h6-50"

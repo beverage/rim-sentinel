@@ -132,6 +132,11 @@ class Store:
             "SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
             " WHERE v.status IN ('scanned','carried') AND v.synced=0 ORDER BY v.done LIMIT ?", (limit,)).fetchall()
 
+    def file_size(self, item_id, hcontent):
+        """The version's size as Steam's listing gave it, or None when not known here."""
+        r = self.db.execute("SELECT file_size FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
+        return r["file_size"] if r and r["file_size"] else None
+
     def mark_synced(self, keys):
         with self.db:
             self.db.executemany("UPDATE versions SET synced=1 WHERE id=? AND hcontent=?", keys)

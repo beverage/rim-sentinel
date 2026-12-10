@@ -15,10 +15,18 @@ from datetime import UTC, datetime
 from . import profile
 
 UPSERT = "resolution=merge-duplicates,return=minimal"
+NO_SIZE_COLUMN = ("the file_size column is missing: run sql/mods-schema.sql's "
+                  "`alter table mods.versions add column` line in the SQL editor")
 
 
 class RemoteError(Exception):
     pass
+
+
+def no_size_column(e):
+    """True when Supabase refused a request for want of versions.file_size (on write, PGRST204; on read, 42703)."""
+    text = str(e)
+    return "file_size" in text and ("PGRST204" in text or "42703" in text)
 
 
 def iso(ts):
@@ -73,7 +81,35 @@ class Remote:
         if items:
             self.request("POST", "/rest/v1/items?on_conflict=workshop_id", items, UPSERT)
         if versions:
-            self.request("POST", "/rest/v1/versions?on_conflict=workshop_id,hcontent", versions, UPSERT)
+            try:
+                self.request("POST", "/rest/v1/versions?on_conflict=workshop_id,hcontent", versions, UPSERT)
+            except RemoteError as e:
+                if no_size_column(e):
+                    raise RemoteError(NO_SIZE_COLUMN) from None
+                raise
+
+    def sizeless(self, page=1000):
+        """Every version with no file_size, as (workshop_id, hcontent) pairs."""
+        out = []
+        while True:
+            q = urllib.parse.urlencode({"select": "workshop_id,hcontent", "file_size": "is.null",
+                                        "order": "workshop_id,hcontent", "limit": str(page), "offset": str(len(out))})
+            try:
+                rows = json.loads(self.request("GET", f"/rest/v1/versions?{q}") or b"[]")
+            except RemoteError as e:
+                if no_size_column(e):
+                    raise RemoteError(NO_SIZE_COLUMN) from None
+                raise
+            out += [(str(r["workshop_id"]), r["hcontent"]) for r in rows]
+            if len(rows) < page:
+                return out
+
+    def set_sizes(self, sizes, batch=500):
+        """Write file_size on versions already there, from {(workshop_id, hcontent): bytes}. The upsert
+        carries only the key and file_size, so it changes no other column."""
+        rows = [{"workshop_id": int(i), "hcontent": h, "file_size": n} for (i, h), n in sorted(sizes.items())]
+        for k in range(0, len(rows), batch):
+            self.request("POST", "/rest/v1/versions?on_conflict=workshop_id,hcontent", rows[k:k + batch], UPSERT)
 
 
 def previous_from_remote(r):
@@ -111,7 +147,8 @@ def version_payload(v):
         "dependencies": about.get("dependencies") or [], "load_after": about.get("load_after") or [],
         "load_before": about.get("load_before") or [], "url": about.get("url"),
         "about_sha1": meta.get("about_sha1"), "about_parse": about.get("about_parse"),
-        "files": meta.get("files"), "code_files": meta.get("code"), "code_digest": meta.get("code_digest"),
+        "files": meta.get("files"), "file_size": v["file_size"] or None,
+        "code_files": meta.get("code"), "code_digest": meta.get("code_digest"),
         "capabilities": prof.get("keys") or {}, "assemblies": prof.get("asm") or [],
         "scan": v["status"], "rules": profile.rules_of(prof), "scanned_at": iso(v["done"]),
     }
@@ -131,3 +168,27 @@ def sync(store, remote, now, batch=200):
         remote.push(list(items.values()), [version_payload(v) for v in rows])
         store.mark_synced([(v["id"], v["hcontent"]) for v in rows])
         sent += len(rows)
+
+
+def backfill_sizes(store, remote, details=None, write=True):
+    """Fill file_size for versions sent before it was. A version's size comes from local state,
+    which keeps what Steam's listing gave when the version was queued, else from `details`
+    (ids -> Steam's current records), which can size only an item's current version.
+
+    Returns (sizes found, where each came from, versions left without one)."""
+    missing = remote.sizeless()
+    sizes, source = {}, {"local": 0, "steam": 0}
+    for k in missing:
+        n = store.file_size(*k)
+        if n:
+            sizes[k], source["local"] = n, source["local"] + 1
+    rest = [k for k in missing if k not in sizes]
+    if rest and details is not None:
+        current = details({i for i, _ in rest})
+        for i, h in rest:
+            it = current.get(i)
+            if it and it["hcontent"] == h and it["file_size"]:
+                sizes[(i, h)], source["steam"] = it["file_size"], source["steam"] + 1
+    if write and sizes:
+        remote.set_sizes(sizes)
+    return sizes, source, [k for k in missing if k not in sizes]
