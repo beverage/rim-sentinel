@@ -3,6 +3,11 @@
 "use strict";
 
 const ASK_MS = 4000;
+// A request with no answer by then counts as failed, so one stuck request cannot stop the page asking.
+const ASK_TIMEOUT_MS = 10000;
+// When the page has not finished a request for this long, its header says the page is not updating
+// rather than ageing the last answer.
+const STALE_MS = 30000;
 const QUIET_AMBER_MIN = 30;
 const QUIET_RED_MIN = 120;
 const KEEP = 1500;
@@ -48,6 +53,9 @@ const state = {
   entries: new Map(),
   status: null,
   serverUp: null,
+  asking: false,
+  askedAt: 0,
+  askTimer: 0,
   tab: "all",
   q: "",
   sel: null,
@@ -206,17 +214,31 @@ function summary(e) {
 
 // ---- data -------------------------------------------------------------------------------------
 
+function askSoon(ms) {
+  clearTimeout(state.askTimer);
+  state.askTimer = setTimeout(ask, ms);
+}
+
 async function ask() {
+  if (state.asking) return;
+  state.asking = true;
+  let again = false;
   try {
-    const r = await fetch(`/api/feed?after=${state.seq}`, { cache: "no-store" });
+    const r = await fetch(`/api/feed?after=${state.seq}`,
+      { cache: "no-store", signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
     if (state.boot && data.status.boot !== state.boot) {
-      // The server restarted: its sequence numbers started again, so start again with it.
+      // The server restarted: its sequence numbers started again, so start again with it. Its rows
+      // are a reload, not news, so none of them counts as arrived.
       state.entries.clear();
+      state.fresh.clear();
       state.seq = 0;
       state.boot = data.status.boot;
-      return ask();
+      state.loaded = false;
+      render([]);
+      again = true;
+      return;
     }
     state.boot = data.status.boot;
     state.serverUp = true;
@@ -238,9 +260,12 @@ async function ask() {
     }
   } catch (err) {
     state.serverUp = false;
+  } finally {
+    state.asking = false;
+    state.askedAt = Date.now();
+    askSoon(again ? 0 : ASK_MS);
+    renderStatus();
   }
-  renderStatus();
-  setTimeout(ask, ASK_MS);
 }
 
 function trim() {
@@ -668,7 +693,16 @@ function renderStatus() {
   const banner = $("banner");
   banner.hidden = true;
 
-  if (state.serverUp === false) {
+  if (state.askedAt && now - state.askedAt > STALE_MS) {
+    // The ask loop has stopped (a frozen, suspended or throttled tab), so the last answer is not
+    // news. Start it again; this stays up only if that request cannot finish either.
+    if (!state.asking) askSoon(0);
+    tone = "bad";
+    text = "page not updating";
+    banner.hidden = false;
+    banner.textContent = `This page has not asked the console server for updates since ${clock(new Date(state.askedAt))}. ` +
+      "Reload it if this stays.";
+  } else if (state.serverUp === false) {
     tone = "bad";
     text = "console server not answering";
     banner.hidden = false;
@@ -796,6 +830,7 @@ function init() {
     if (!document.hidden) {
       state.unseen = 0;
       updateTitle();
+      askSoon(0); // a background tab asks rarely or not at all; catch up as soon as it is looked at
     }
   });
   document.addEventListener("keydown", (ev) => {

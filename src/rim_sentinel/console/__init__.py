@@ -376,9 +376,12 @@ def make_handler(feed, port):
             self.send_header("Content-Length", str(len(body)))
             for k, v in HEADERS.items():
                 self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            try:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page gave up waiting (it times a request out) and closed the socket
 
         def do_GET(self):
             if not host_allowed(self.headers.get("Host", ""), port):
