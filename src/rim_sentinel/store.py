@@ -83,6 +83,16 @@ class Store:
             out += self.db.execute(FINISHED + f" AND v.id IN ({','.join('?' * len(chunk))})", chunk).fetchall()
         return out
 
+    def created_of(self, ids):
+        """(id, created) of those of the items `ids` whose publication date is known."""
+        ids = sorted({str(i) for i in ids})
+        out = []
+        for k in range(0, len(ids), ID_CHUNK):
+            chunk = ids[k:k + ID_CHUNK]
+            out += self.db.execute(f"SELECT id, created FROM items WHERE created IS NOT NULL AND id IN "
+                                   f"({','.join('?' * len(chunk))})", chunk).fetchall()
+        return out
+
     def finished_counts(self):
         """(items with a finished version, finished versions)."""
         r = self.db.execute("SELECT COUNT(DISTINCT id) items, COUNT(*) versions FROM versions"

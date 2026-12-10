@@ -125,6 +125,27 @@ class Client:
             out += self.remote.sharing(pids, ns)
         return out
 
+    def dates_of(self, ids):
+        """{workshop_id: created_at} for those of these items whose publication date is known."""
+        out = {}
+        ids = sorted(ids)
+        for i in range(0, len(ids), ID_CHUNK):
+            chunk = ",".join(str(int(x)) for x in ids[i:i + ID_CHUNK])
+            q = {"select": "workshop_id,created_at", "workshop_id": f"in.({chunk})", "created_at": "not.is.null"}
+            for it in self.get("/rest/v1/items?" + urllib.parse.urlencode(q, safe="(),")):
+                out[it["workshop_id"]] = it["created_at"]
+        return out
+
+    def rows_of(self, ids):
+        """Every version of these items, as rows() returns them."""
+        out = []
+        ids = sorted(ids)
+        for i in range(0, len(ids), ID_CHUNK):
+            chunk = ",".join(str(int(x)) for x in ids[i:i + ID_CHUNK])
+            q = {"select": ROW_COLUMNS, "workshop_id": f"in.({chunk})", "limit": "5000"}
+            out += self.get("/rest/v1/versions?" + urllib.parse.urlencode(q, safe="(),"))
+        return out
+
     def versions_of(self, ids):
         """Every version of these items, for picking each row's previous version."""
         out = {}
@@ -188,6 +209,14 @@ class LocalClient:
         if not any(pids) and not ns:
             return []
         return self.read(lambda s: s.sharing_any(pids, ns))
+
+    def dates_of(self, ids):
+        """{workshop_id: created_at} for those of these items whose publication date is known."""
+        return {int(i): iso(created) for i, created in self.read(lambda s: s.created_of(ids))}
+
+    def rows_of(self, ids):
+        """Every finished version of these items, as rows() returns them."""
+        return [local_row(v) for v in self.read(lambda s: s.finished_of(ids))]
 
     def versions_of(self, ids):
         out = {}
@@ -295,6 +324,12 @@ class Feed:
         with self.lock:
             return self.entries.get(key)
 
+    def undated_firsts(self):
+        """{key: workshop_id} of first versions built with no publication date for their mod."""
+        with self.lock:
+            return {k: e["workshop_id"] for k, e in self.entries.items()
+                    if e["prev"] is None and not e.get("item_created_at")}
+
     def since(self, after):
         with self.lock:
             changed = [e for e in self.entries.values() if e["seq"] > after]
@@ -322,7 +357,7 @@ class Poller:
         """Read what is new since the last poll and fold it into the feed. Returns rows changed."""
         since = self.newest - OVERLAP if self.newest else None
         rows = self.client.rows(since=since) if since else self.client.rows(newest=self.backlog)
-        fresh = [r for r in rows if self._changed(r)]
+        fresh = [r for r in rows + self._undated_again(rows) if self._changed(r)]
         prevs = self.client.versions_of({r["workshop_id"] for r in fresh}) if fresh else {}
         picked = {id(r): pick_previous(r, prevs.get(r["workshop_id"], [])) for r in fresh}
         first = [r for r in fresh if is_new_item(r, picked[id(r)])]
@@ -345,9 +380,24 @@ class Poller:
                              newest_scan=self.newest.isoformat() if self.newest else None)
         return n
 
+    def _undated_again(self, rows):
+        """First versions the feed holds with no publication date for their mod, read again once
+        the source has a date for the mod, unless rows has them already. The date can reach the
+        source after the version, and only it tells a new mod from one seen for the first time.
+        Each poll asks only for the dates; a mod that never gets one costs that small read."""
+        have = {f"{r['workshop_id']}:{r['hcontent']}" for r in rows}
+        want = {k: wid for k, wid in self.feed.undated_firsts().items() if k not in have}
+        if want:
+            dated = self.client.dates_of(set(want.values()))
+            want = {k: wid for k, wid in want.items() if wid in dated}
+        if not want:
+            return []
+        return [r for r in self.client.rows_of(set(want.values())) if f"{r['workshop_id']}:{r['hcontent']}" in want]
+
     def _changed(self, r):
         old = self.feed.known(f"{r['workshop_id']}:{r['hcontent']}")
-        return old is None or (old["scanned_at"], old["rules"]) != (r.get("scanned_at"), r.get("rules") or profile.FIRST_RULES)
+        now = (r.get("scanned_at"), r.get("rules") or profile.FIRST_RULES, (r.get("items") or {}).get("created_at"))
+        return old is None or (old["scanned_at"], old["rules"], old["item_created_at"]) != now
 
     def run(self):
         while not self.stop.is_set():

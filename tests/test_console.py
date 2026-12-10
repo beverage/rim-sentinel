@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -183,6 +184,15 @@ class FakeClient:
             return list(reversed(out))[:newest]
         return [r for r in out if datetime.fromisoformat(r["scanned_at"]) >= since]
 
+    def dates_of(self, ids):
+        self.calls.append(("dates_of", tuple(sorted(ids))))
+        return {r["workshop_id"]: r["items"]["created_at"] for r in self.all
+                if r["workshop_id"] in ids and (r.get("items") or {}).get("created_at")}
+
+    def rows_of(self, ids):
+        self.calls.append(("rows_of", tuple(sorted(ids))))
+        return [r for r in self.all if r["workshop_id"] in ids]
+
     def versions_of(self, ids):
         self.calls.append(("versions_of", tuple(sorted(ids))))
         out = {}
@@ -190,6 +200,9 @@ class FakeClient:
             if r["workshop_id"] in ids:
                 out.setdefault(r["workshop_id"], []).append(r)
         return out
+
+    def sharing(self, rows):
+        return []
 
     def counts(self):
         return len({r["workshop_id"] for r in self.all}), len(self.all)
@@ -205,8 +218,11 @@ def test_poller_reads_backlog_then_only_overlap():
     assert e["1:b"]["level"] == "gain" and e["1:a"]["level"] == "first"
     assert feed.status["versions"] == 2 and feed.status["newest_scan"].startswith("2026-12-09T11:00")
 
+    n = len(client.calls)
     assert p.poll_once() == 0
-    assert client.calls[-1][0] == "rows" and client.calls[-1][1] is not None  # overlap read, no prev lookup
+    # The overlap read and a date check for the undated first version, which still has none: no
+    # rows read again and no previous-version lookup.
+    assert [c[0] for c in client.calls[n:]] == ["rows", "dates_of"] and client.calls[n][1] is not None
 
     client.all.append(version(h="c", up="2026-12-09T12:00:00+00:00", caps={"url|example.com": "note"}))
     assert p.poll_once() == 1
@@ -272,6 +288,48 @@ def finish(store, wid, h, up, done, keys=None, asm=None, ns=None, package_id="a.
     store.finish(str(wid), h, status, prof, {}, meta, done)
 
 
+def test_a_publication_date_that_arrives_late_makes_a_first_version_new():
+    a = version(wid=1, h="a", up="2026-12-09T10:00:00+00:00")
+    x = version(wid=2, h="x", up="2026-12-09T12:00:00+00:00")
+    x["items"] = {"title": "Old mod", "created_at": "2026-11-01T00:00:00+00:00"}
+    client, feed = FakeClient([a, x]), console.Feed()
+    p = console.Poller(client, feed)
+    p.poll_once()
+    assert feed.known("1:a")["level"] == "first" and feed.known("2:x")["level"] == "first"
+    # The date reaches the source once 1:a is past the overlap: only reading it again finds it.
+    a["items"] = {"title": "A mod", "created_at": "2026-12-08T00:00:00+00:00"}
+    seq, n = feed.since(0)["seq"], len(client.calls)
+    assert p.poll_once() == 1
+    assert ("dates_of", (1,)) in client.calls[n:] and ("rows_of", (1,)) in client.calls[n:]
+    e = feed.known("1:a")
+    assert e["new_item"] and e["level"] == "new" and e["seq"] > seq
+    # Dated now, it is not checked again.
+    n = len(client.calls)
+    p.poll_once()
+    assert not {"dates_of", "rows_of"} & {c[0] for c in client.calls[n:]}
+
+
+def test_supabase_rows_of_reads_every_version_of_the_items_in_chunks():
+    client = console.Client("https://example.supabase.co", "key")
+    asked = []
+    client.get = lambda path: asked.append(path) or [{"workshop_id": 1, "hcontent": "a"}]
+    assert len(client.rows_of(set(range(1, console.ID_CHUNK + 2)))) == 2
+    queries = [urllib.parse.parse_qs(urllib.parse.urlsplit(q).query) for q in asked]
+    assert [q["select"] for q in queries] == [[console.ROW_COLUMNS]] * 2
+    assert queries[1]["workshop_id"] == [f"in.({console.ID_CHUNK + 1})"]
+
+
+def test_supabase_dates_of_asks_only_for_known_dates():
+    client = console.Client("https://example.supabase.co", "key")
+    asked = []
+    client.get = lambda path: asked.append(path) or [{"workshop_id": 7, "created_at": "2026-12-08T00:00:00+00:00"}]
+    assert client.dates_of({7, 8}) == {7: "2026-12-08T00:00:00+00:00"}
+    (path,) = asked
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+    assert path.startswith("/rest/v1/items?") and q["select"] == ["workshop_id,created_at"]
+    assert q["workshop_id"] == ["in.(7,8)"] and q["created_at"] == ["not.is.null"]
+
+
 @pytest.fixture
 def state(tmp_path):
     path = tmp_path / "state.sqlite"
@@ -324,6 +382,23 @@ def test_the_poller_reads_the_state_file_like_supabase(state):
     poller.poll_once()
     e = feed.known("1:c")
     assert e["prev"]["hcontent"] == "b" and e["events"] == [["new-assembly", ["c.dll"]]]
+
+
+def test_a_late_publication_date_in_the_state_file_reaches_the_feed(state):
+    feed = console.Feed()
+    poller = console.Poller(console.LocalClient(state), feed)
+    poller.poll_once()
+    assert feed.known("1:a")["level"] == "first"
+    assert console.LocalClient(state).dates_of({1, 3}) == {}
+    db = sqlite3.connect(state)
+    with db:
+        db.execute("UPDATE items SET created=? WHERE id='1'", (T0 - 3600,))
+    db.close()
+    assert console.LocalClient(state).dates_of({1, 3}) == {1: console.iso(T0 - 3600)}
+    poller.poll_once()
+    e = feed.known("1:a")
+    # Published an hour before the upload: a new mod, whose review-tier key is a gain.
+    assert e["new_item"] and e["level"] == "gain" and e["item_created_at"]
 
 
 def test_a_local_repost_check_reads_the_state_file(tmp_path):
