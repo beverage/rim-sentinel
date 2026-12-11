@@ -13,6 +13,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from . import links
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(
     id TEXT PRIMARY KEY, title TEXT, creator TEXT, subs INTEGER, seen INTEGER, created INTEGER,
@@ -39,12 +41,26 @@ DONE = ("scanned", "carried")
 # added this way starts at 0, so the next sync sends every item once more.
 # Events from before rules, summary and evidence were kept have them filled when they are sent
 # (remote.event_rows).
-ADDED = {"items": {"created": "INTEGER", "synced": "INTEGER DEFAULT 0"},
+ADDED = {"items": {"created": "INTEGER", "synced": "INTEGER DEFAULT 0", "desc_links": "TEXT", "desc_read": "INTEGER",
+                   "source_links": "TEXT", "channel_links": "TEXT"},
          "versions": {"synced": "INTEGER DEFAULT 0"},
          "events": {"rules": "TEXT", "summary": "TEXT", "evidence": "TEXT", "synced": "INTEGER DEFAULT 0"}}
 # Finished versions with their item's title, creator and publication time.
 FINISHED = ("SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
             " WHERE v.status IN ('scanned','carried')")
+# Each item's newest finished version whose About.xml was read (ok or by the fallback) before its
+# links were.
+ABOUT_WITHOUT_LINKS = (
+    "FROM versions v JOIN items i USING(id) WHERE v.status IN ('scanned','carried')"
+    " AND json_extract(v.meta, '$.about.about_parse') IN ('ok','fallback') AND json_extract(v.meta, '$.about.links') IS NULL"
+    " AND v.time_updated = (SELECT MAX(time_updated) FROM versions w WHERE w.id=v.id AND w.status IN ('scanned','carried'))")
+# Items with a finished version whose description was never read for links, or that Steam left out
+# (or returned without a description) when last asked, before the time given.
+WITHOUT_DESC_LINKS = (
+    "FROM items i WHERE (desc_links IS NULL OR (desc_links='null' AND COALESCE(desc_read, 0) < ?))"
+    " AND EXISTS (SELECT 1 FROM versions v WHERE v.id=i.id AND v.status IN ('scanned','carried'))")
+# An item Steam left out is asked about again after this long.
+DESC_RETRY_S = 7 * 86400
 # Most ids one IN (...) list holds.
 ID_CHUNK = 500
 # An item's fields as enqueue keeps them: the listing's, unless it left one empty.
@@ -131,8 +147,8 @@ class Store:
 
     def enqueue(self, it, why, now):
         """Record the item and queue its version unless that version is already here. A change to
-        what Supabase holds of the item (title, creator, publication time) marks it unsynced; a
-        listing that leaves one of them empty keeps the one already known."""
+        what Supabase holds of the item (title, creator, publication time, links) marks it unsynced;
+        a listing that leaves one of them empty keeps the one already known."""
         with self.db:
             self.db.execute(
                 "INSERT INTO items(id, title, creator, subs, seen, created) VALUES(?,?,?,?,?,?) ON CONFLICT(id)"
@@ -141,6 +157,10 @@ class Store:
                 f" title={KEEP_TITLE}, creator={KEEP_CREATOR}, created={KEEP_CREATED},"
                 " subs=excluded.subs, seen=excluded.seen",
                 (it["id"], it["title"], it["creator"], it["subs"], now, it.get("time_created") or None))
+            if it.get("links") is not None:
+                self.db.execute("UPDATE items SET desc_links=? WHERE id=?",
+                                (json.dumps(it["links"], sort_keys=True), it["id"]))
+            self._refresh_links(it["id"])
             cur = self.db.execute(
                 "INSERT OR IGNORE INTO versions(id, hcontent, time_updated, file_size, why, queued, status)"
                 " VALUES(?,?,?,?,?,?, 'queued')",
@@ -183,6 +203,7 @@ class Store:
                 " WHERE id=? AND hcontent=?",
                 (status, now, json.dumps(profile, sort_keys=True), json.dumps(files, sort_keys=True),
                  json.dumps(meta, sort_keys=True), item_id, hcontent))
+            self._refresh_links(item_id)
 
     def fail(self, item_id, hcontent, error, now, max_tries=3):
         """Count a failed try; the version stays queued until it has failed max_tries times."""
@@ -284,8 +305,9 @@ class Store:
 
     def unsynced(self, limit):
         return self.db.execute(
-            "SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
-            " WHERE v.status IN ('scanned','carried') AND v.synced=0 ORDER BY v.done LIMIT ?", (limit,)).fetchall()
+            "SELECT v.*, i.title, i.creator, i.created, i.source_links, i.channel_links FROM versions v"
+            " JOIN items i USING(id) WHERE v.status IN ('scanned','carried') AND v.synced=0 ORDER BY v.done LIMIT ?",
+            (limit,)).fetchall()
 
     def creators_due(self, now, max_age, limit):
         """Creators of known items whose name was never read, then those read more than max_age
@@ -376,6 +398,41 @@ class Store:
             "   WHERE w.id=v.id AND w.status IN ('scanned','carried'))"
             " ORDER BY i.subs DESC LIMIT ?", (limit,)).fetchall()
 
+    def about_without_links(self, limit):
+        """Each item's newest finished version whose About.xml was read before its links were."""
+        return self.db.execute(f"SELECT v.*, i.title {ABOUT_WITHOUT_LINKS} ORDER BY i.subs DESC LIMIT ?",
+                               (limit,)).fetchall()
+
+    def count_about_without_links(self):
+        return self.db.execute(f"SELECT COUNT(*) {ABOUT_WITHOUT_LINKS}").fetchone()[0]
+
+    def without_desc_links(self, limit, now):
+        """Items with a finished version whose Steam description was never read for links, then
+        those Steam left out or returned without a description over a week ago; most subscribed
+        first."""
+        return [r["id"] for r in self.db.execute(f"SELECT id {WITHOUT_DESC_LINKS} ORDER BY subs DESC LIMIT ?",
+                                                 (now - DESC_RETRY_S, limit))]
+
+    def count_without_desc_links(self, now):
+        return self.db.execute(f"SELECT COUNT(*) {WITHOUT_DESC_LINKS}", (now - DESC_RETRY_S,)).fetchone()[0]
+
+    def set_desc_links(self, asked, found, now):
+        """Record the description links of the items asked about; `found` maps an item to them.
+        An item Steam left out or returned without a description is recorded as read with none,
+        and asked about again after a week."""
+        with self.db:
+            for item_id in asked:
+                got = found.get(item_id)
+                self.db.execute("UPDATE items SET desc_links=?, desc_read=? WHERE id=?",
+                                (json.dumps(got, sort_keys=True), now, item_id))
+                self._refresh_links(item_id)
+
+    def resend_linked_items(self):
+        """Mark every item with links unsent, after a send that had to leave links out."""
+        with self.db:
+            self.db.execute("UPDATE items SET synced=0 WHERE COALESCE(source_links, '[]')<>'[]'"
+                            " OR COALESCE(channel_links, '[]')<>'[]'")
+
     def set_about(self, item_id, hcontent, about, about_sha1):
         row = self.db.execute("SELECT meta FROM versions WHERE id=? AND hcontent=?", (item_id, hcontent)).fetchone()
         meta = json.loads(row["meta"] or "{}")
@@ -383,3 +440,20 @@ class Store:
         with self.db:
             self.db.execute("UPDATE versions SET meta=?, synced=0 WHERE id=? AND hcontent=?",
                             (json.dumps(meta), item_id, hcontent))
+            self._refresh_links(item_id)
+
+    def _refresh_links(self, item_id):
+        """Set the item's source and channel links from its Steam description and its newest
+        finished version's About.xml, and mark it unsynced when they change. Called inside the
+        caller's transaction."""
+        row = self.db.execute("SELECT desc_links, source_links, channel_links FROM items WHERE id=?",
+                              (item_id,)).fetchone()
+        if row is None:
+            return
+        v = self.newest_done(item_id)
+        about = (json.loads(v["meta"] or "{}").get("about") or {}) if v else {}
+        found = links.merge(json.loads(row["desc_links"] or "null"), about.get("links"))
+        src, chan = json.dumps(found["source"]), json.dumps(found["channel"])
+        if (src, chan) != (row["source_links"], row["channel_links"]):
+            self.db.execute("UPDATE items SET source_links=?, channel_links=?, synced=0 WHERE id=?",
+                            (src, chan, item_id))

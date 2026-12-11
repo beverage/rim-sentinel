@@ -17,7 +17,9 @@ It runs unattended on a Raspberry Pi, polling the Workshop every few minutes.
    A new depot manifest id is a new version.
 2. **List.** [DepotDownloader](https://github.com/SteamRE/DepotDownloader) reads the version's
    file list (path, size, SHA-1) with an anonymous Steam login.
-3. **Read About.xml** when it changed: packageId, name, author, game versions, dependencies.
+3. **Read About.xml** when it changed: packageId, name, author, game versions, dependencies,
+   and the source and channel links its description and `<url>` give (the Steam description's
+   links come with the poll).
 4. **Fetch the code only.** Art, sound, text and source files are skipped, and code that
    matches the last version's by SHA-1 is not fetched again.
 5. **Open archives.** Zips and PyInstaller apps are unpacked beside themselves, so their
@@ -165,7 +167,8 @@ last argument.
 
 ```
 rim-sentinel run [--budget-min 25]   self-test, poll, compare Steam with Supabase once a day, read
-                                     creators' Steam names, scan the queue, read missing About.xml
+                                     creators' Steam names and unread descriptions' links, scan
+                                     the queue, read missing About.xml
                                      files, send to Supabase
                                      with a record of the run, write today's digest
 rim-sentinel poll [--since-hours 2]  queue versions uploaded since the checkpoint
@@ -181,6 +184,9 @@ rim-sentinel sync                    send finished versions, events, run records
                                      names to Supabase
 rim-sentinel names [--limit 1000]    read the Steam names of creators never read or read over a
                                      week ago (a run does this too)
+rim-sentinel links [--about] [--budget-min M] [--limit N]
+                                     read the description links of items seen before links were
+                                     kept; with --about, read their About.xml again too
 rim-sentinel sizes [--dry-run]       fill file_size for versions Supabase holds without one
 rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
 rim-sentinel report [--day YYYY-MM-DD]

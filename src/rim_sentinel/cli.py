@@ -120,6 +120,8 @@ RECONCILE_EVERY_S = 86400
 # A creator's Steam name is read again after a week; a run reads at most this many (100 a request).
 NAME_MAX_AGE_S = 7 * 86400
 NAMES_PER_RUN = 1000
+# Items whose Steam description a run reads for links, when it was never read: ten detail calls.
+DESC_LINKS_PER_RUN = 1000
 HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
                ("references", lambda w: ": references " in w))
 
@@ -266,6 +268,8 @@ def status_lines(cfg, store, held):
     else:
         lines.append("Supabase: not set up (SUPABASE_URL, SUPABASE_SECRET_KEY); nothing is sent to it")
     lines.append(f"About.xml still to read: {len(store.missing_about(100000))}")
+    lines.append(f"links still to read: {store.count_without_desc_links(int(time.time()))} descriptions, "
+                 f"{store.count_about_without_links()} About.xml files (`links --about`)")
     lines.append(f"lock: {'free' if held else 'held by a running command'}")
     return lines
 
@@ -304,6 +308,39 @@ def names(cfg, store, now, limit=NAMES_PER_RUN):
     say(cfg, f"names: read {len(found)} of {len(due)} creators' Steam names"
              + (f"; {len(due) - len(found)} not returned (deleted or not an account)" if len(found) < len(due) else ""))
     return len(due)
+
+
+def desc_links(cfg, store, limit=DESC_LINKS_PER_RUN):
+    """Read the source and channel links in the Steam descriptions of items never read for them
+    (items first seen before links were kept). Returns how many items were asked about."""
+    if not cfg.api_key:
+        return 0
+    now = int(time.time())
+    ids = store.without_desc_links(limit, now)
+    if not ids:
+        return 0
+    found = {i: it["links"] for i, it in steam.details(cfg.api_key, ids).items() if it["links"] is not None}
+    store.set_desc_links(ids, found, now)
+    say(cfg, f"links: read the descriptions of {len(found)} of {len(ids)} items"
+             + (f"; {len(ids) - len(found)} not returned or without a description (asked again in a week)"
+                if len(found) < len(ids) else ""))
+    return len(ids)
+
+
+def about_links(cfg, store, budget_s, limit=None, fetcher=None):
+    """Read About.xml again for items whose newest version was read before links were kept."""
+    fetcher = fetcher or fetcher_for(cfg)
+    deadline, n = time.time() + budget_s, 0
+    for row in store.about_without_links(limit or 100000):
+        if time.time() >= deadline:
+            break
+        try:
+            say(cfg, pipeline.fill_about(cfg, store, fetcher, row))
+        except LoginRefused as e:
+            say(cfg, f"links stopped: Steam refused the login ({e})")
+            break
+        n += 1
+    return n
 
 
 def connect_sentinel(cfg, remote_db):
@@ -381,7 +418,8 @@ def sync(cfg, store, remote_db, sentinel_db=None):
                                flagged=cfg.data / "flagged")
         say(cfg, f"supabase: sent {n} versions" + (f", and the details of {items} items" if items else "")
             + (f"; {done['events']} events and {done['runs']} run records" if sentinel_db is not None else "")
-            + (f"; {done['creators']} creators' names" if done["creators"] else ""))
+            + (f"; {done['creators']} creators' names" if done["creators"] else "")
+            + (f"; items went without their links: {remote.NO_LINK_COLUMNS}" if done.get("links_missing") else ""))
     except remote.RemoteError as e:
         say(cfg, f"supabase: send stopped after {done.get('versions', 0)} versions, {done.get('items', 0)} items, "
                  f"{done.get('events', 0)} events and {done.get('runs', 0)} run records: {e}; "
@@ -434,6 +472,10 @@ def run(cfg, store, budget_min):
             names(cfg, store, int(time.time()))
         except steam.SteamError as e:
             say(cfg, f"names: stopped: {e}; the next run tries again")
+        try:
+            desc_links(cfg, store)
+        except steam.SteamError as e:
+            say(cfg, f"links: stopped: {e}; the next run tries again")
         fetcher = fetcher_for(cfg)
         left = budget_min * 60 - (time.time() - started)
         n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
@@ -573,6 +615,10 @@ def main(argv=None):
     sub.add_parser("sync")
     nm = sub.add_parser("names", help="read creators' Steam names now (a run reads them too)")
     nm.add_argument("--limit", type=int, default=NAMES_PER_RUN)
+    ln = sub.add_parser("links", help="read source and channel links for items seen before links were kept")
+    ln.add_argument("--about", action="store_true", help="also read About.xml again (two Steam logins each)")
+    ln.add_argument("--budget-min", type=float, default=25)
+    ln.add_argument("--limit", type=int)
     sz = sub.add_parser("sizes")
     sz.add_argument("--dry-run", action="store_true", help="count what would be filled, write nothing")
     sub.add_parser("selftest")
@@ -618,6 +664,14 @@ def main(argv=None):
                 names(cfg, store, int(time.time()), args.limit)
             elif args.cmd == "sizes":
                 return sizes(cfg, store, connect(cfg), args.dry_run)
+            elif args.cmd == "links":
+                if not cfg.api_key:
+                    raise SystemExit("no Steam Web API key")
+                while desc_links(cfg, store, args.limit or DESC_LINKS_PER_RUN) and not args.limit:
+                    pass
+                if args.about:
+                    n = about_links(cfg, store, args.budget_min * 60, args.limit)
+                    say(cfg, f"links: read {n} About.xml files; {store.count_about_without_links()} still to read")
             elif args.cmd == "baseline":
                 if not cfg.api_key:
                     raise SystemExit("no Steam Web API key")

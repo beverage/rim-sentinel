@@ -260,6 +260,7 @@ def test_after_a_reboot_the_last_version_comes_from_supabase(env):
     cfg, store, _, scanner = env
     fetcher = AboutFetcher()
     fetcher.versions = {"h2": [DLL, ("About/About.xml", 100, "x" * 40)]}
+    fetcher.abouts = {"h2": about_bytes("Some.Mod")}
     digest = pipeline.code_digest({DLL[0]: DLL[2]})
     remote = FakeRemote([{"hcontent": "h1", "code_digest": digest, "capabilities": {"network|X": "review"},
                           "assemblies": ["foo.dll"], "about_parse": "ok", "package_id": "some.mod",
@@ -268,7 +269,8 @@ def test_after_a_reboot_the_last_version_comes_from_supabase(env):
     row = store.queued(1, now=2001)[0]
     msg = pipeline.process(cfg, store, fetcher, scanner, row, now=2001, remote=remote)
     assert "code unchanged since h1 from Supabase" in msg and "[some.mod]" in msg
-    assert fetcher.downloads == []
+    # Supabase keeps no links per version, so the unchanged About.xml is read again for them; the code is not.
+    assert fetcher.downloads == [("h2", ["About/About.xml"])]
     prof = json.loads(store.db.execute("SELECT profile FROM versions WHERE hcontent='h2'").fetchone()[0])
     assert prof["keys"] == {"network|X": "review"}
 
@@ -288,7 +290,7 @@ def test_sync_sends_items_and_versions_without_subscribers_once(env):
     items, versions = remote.pushed[0]
     assert items == [{"workshop_id": 42, "title": "Some Mod", "creator": "1", "created_at": "1970-01-01T00:00:01+00:00",
                       "updated_at": "1970-01-01T00:03:20+00:00", "latest_hcontent": "h2",
-                      "checked_at": "1970-01-01T00:50:00+00:00"}]
+                      "checked_at": "1970-01-01T00:50:00+00:00", "source_links": [], "channel_links": []}]
     assert [v["hcontent"] for v in versions] == ["h1", "h2"]
     assert all(v["package_id"] == "some.mod" for v in versions)
     assert not any("subs" in k for v in versions for k in v)
@@ -984,3 +986,111 @@ def test_a_steam_failure_leaves_the_disclosure_unread_and_the_event_goes_out(env
     row = store.db.execute("SELECT detail, summary FROM events WHERE kind='gain'").fetchone()
     assert json.loads(row["detail"])["disclosure"] == {"steam": None, "about": None}
     assert row["summary"].endswith("The Steam description and the About.xml description could not be read.")
+
+
+def test_an_items_links_come_from_its_description_and_newest_about_and_a_change_is_sent(env):
+    cfg, store, _, scanner = env
+    fetcher = AboutFetcher()
+    fetcher.versions = {"h1": [DLL, ("About/About.xml", 100, "x" * 40)], "h2": [DLL, ("About/About.xml", 100, "y" * 40)]}
+    fetcher.abouts = {
+        "h1": (b"<ModMetaData><packageId>Some.Mod</packageId><url>https://github.com/owner/mod</url>"
+               b"<description>Chat: https://discord.gg/Old</description></ModMetaData>"),
+        "h2": (b"<ModMetaData><packageId>Some.Mod</packageId><url>https://github.com/owner/mod</url>"
+               b"<description>Chat: https://discord.gg/New</description></ModMetaData>"),
+    }
+    first = dict(item("h1", 100), links={"source": ["https://gitlab.com/owner/mod"], "channel": []})
+    store.enqueue(first, "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    remote = FakeRemote()
+    pipeline_remote.sync(store, remote, 1500)
+    (sent,) = remote.pushed[0][0]
+    assert sent["source_links"] == ["https://gitlab.com/owner/mod", "https://github.com/owner/mod"]
+    assert sent["channel_links"] == ["https://discord.gg/Old"]
+
+    # A listing without the description keeps the links it gave before; the new About.xml replaces the old one's.
+    store.enqueue(dict(item("h2", 200), links=None), "update", 2000)
+    run_one(cfg, store, fetcher, scanner, 2001)
+    pipeline_remote.sync(store, remote, 2500)
+    (sent,) = remote.pushed[-1][0]
+    assert sent["source_links"] == ["https://gitlab.com/owner/mod", "https://github.com/owner/mod"]
+    assert sent["channel_links"] == ["https://discord.gg/New"]
+
+    # The description changing alone sends the item again, with no new version.
+    store.enqueue(dict(item("h2", 200), links={"source": [], "channel": []}), "update", 3000)
+    assert pipeline_remote.sync(store, remote, 3001) == (0, 1)
+    (sent,) = remote.pushed[-1][0]
+    assert sent["source_links"] == ["https://github.com/owner/mod"]
+    assert pipeline_remote.sync(store, remote, 3002) == (0, 0)
+
+
+def test_items_seen_before_links_were_kept_are_read_once_and_an_unreturned_item_is_not_asked_again(env):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [DLL], "h9": [DLL]}
+    store.enqueue(dict(item("h1", 100), links=None), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    store.enqueue(dict(item("h9", 100), id="43", links=None), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1002)
+    assert sorted(store.without_desc_links(10, 1500)) == ["42", "43"]
+    store.set_desc_links(["42", "43"], {"42": {"source": ["https://github.com/o/r"], "channel": []}}, 1500)
+    assert store.without_desc_links(10, 1500) == [] and store.count_without_desc_links(1500) == 0
+    # The item Steam left out is asked about again after a week; the one it returned is not.
+    assert store.without_desc_links(10, 1501 + 7 * 86400) == ["43"]
+    remote = FakeRemote()
+    pipeline_remote.sync(store, remote, 2000)
+    sent = {i["workshop_id"]: i["source_links"] for batch, _ in remote.pushed for i in batch}
+    assert sent == {42: ["https://github.com/o/r"], 43: []}
+
+
+def test_an_about_read_before_links_is_listed_and_read_again_by_the_next_version(env):
+    cfg, store, _, scanner = env
+    fetcher = AboutFetcher()
+    body = b"<ModMetaData><packageId>Some.Mod</packageId><url>https://github.com/owner/mod</url></ModMetaData>"
+    fetcher.versions = {"h1": [DLL, ("About/About.xml", 100, "x" * 40)], "h2": [DLL, ("About/About.xml", 100, "x" * 40)]}
+    fetcher.abouts = {"h1": body, "h2": body}
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    # As an older build stored it: the same About.xml, read without links.
+    row = store.newest_done("42")
+    meta = json.loads(row["meta"])
+    del meta["about"]["links"]
+    store.db.execute("UPDATE versions SET meta=? WHERE id='42' AND hcontent='h1'", (json.dumps(meta),))
+    store.db.commit()
+    assert [r["hcontent"] for r in store.about_without_links(10)] == ["h1"] and store.count_about_without_links() == 1
+    store.enqueue(item("h2", 200), "update", 2000)
+    run_one(cfg, store, fetcher, scanner, 2001)
+    assert store.about_without_links(10) == []
+    remote = FakeRemote()
+    pipeline_remote.sync(store, remote, 3000)
+    assert remote.pushed[0][0][0]["source_links"] == ["https://github.com/owner/mod"]
+
+
+def test_items_go_without_links_while_the_columns_are_missing_and_again_with_them_once_they_exist(env):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [DLL]}
+    store.enqueue(dict(item("h1", 100), links={"source": ["https://github.com/o/r"], "channel": []}), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+
+    class NoLinkColumns(FakeRemote):
+        columns = False
+
+        def push(self, items, versions):
+            if not self.columns and any("source_links" in i for i in items):
+                raise pipeline_remote.RemoteError(pipeline_remote.NO_LINK_COLUMNS)
+            super().push(items, versions)
+
+        def has_link_columns(self):
+            return self.columns
+
+    remote, done = NoLinkColumns(), {}
+    assert pipeline_remote.sync(store, remote, 2000, done=done) == (1, 0)
+    assert done["links_missing"] and store.unsynced_count() == 0 and store.unsynced_item_count() == 0
+    ((items, versions),) = remote.pushed
+    assert "source_links" not in items[0] and [v["hcontent"] for v in versions] == ["h1"]
+
+    done = {}
+    assert pipeline_remote.sync(store, remote, 2100, done=done) == (0, 0) and done["links_missing"]
+    remote.columns = True
+    done = {}
+    assert pipeline_remote.sync(store, remote, 2200, done=done) == (0, 1) and "links_missing" not in done
+    assert remote.pushed[-1][0][0]["source_links"] == ["https://github.com/o/r"]
+    assert pipeline_remote.sync(store, remote, 2300) == (0, 0)

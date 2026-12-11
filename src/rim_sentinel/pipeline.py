@@ -230,8 +230,9 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
 
         # A rescan reads the code again even when it matches the last version's.
         code_same = prev is not None and prev["code_digest"] == digest and row["why"] != "rescan"
+        # An About.xml read before its links were is read again.
         about_same = (prev is not None and about_file is not None and prev.get("about") is not None
-                      and prev.get("about_sha1") == about_file.sha1)
+                      and "links" in prev["about"] and prev.get("about_sha1") == about_file.sha1)
         about_big = about_file is not None and about_file.size > about_xml.MAX_BYTES
         fetch = [] if code_same else list(code)
         # New code may gain identity-send or log-send, whose check reads About.xml's description,

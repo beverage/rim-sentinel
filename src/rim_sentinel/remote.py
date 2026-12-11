@@ -30,11 +30,15 @@ NO_SIZE_COLUMN = ("the file_size column is missing: run sql/mods-schema.sql's "
                   "`alter table mods.versions add column` line in the SQL editor")
 NO_NAMESPACES_COLUMN = ("the namespaces column is missing: run sql/mods-schema.sql's `alter table mods.versions "
                         "add column if not exists namespaces` line and its index in the SQL editor")
+NO_LINK_COLUMNS = ("the items table has no source_links or channel_links column: run sql/mods-schema.sql's "
+                   "`alter table mods.items add column if not exists source_links` lines in the SQL editor")
 NO_CREATORS_TABLE = ("the creators table is missing: run sql/mods-schema.sql's `create table if not exists "
                      "mods.creators` block and the packages view after it in the SQL editor")
 # What a packageId or namespace may hold to go into a filter unquoted: RimWorld's packageIds are
 # letters, digits, dots and underscores, and so are ordinary namespaces.
 PLAIN = re.compile(r"^[A-Za-z0-9_.]+$")
+# Set in local state while items were sent without their links for want of the columns.
+LINKS_UNSENT = "links_unsent"
 
 
 class RemoteError(Exception):
@@ -42,7 +46,7 @@ class RemoteError(Exception):
 
 
 def missing_column(e, column):
-    """True when Supabase refused a request for want of a versions column (on write, PGRST204; on read, 42703)."""
+    """True when Supabase refused a request for want of a column (on write, PGRST204; on read, 42703)."""
     text = str(e)
     return column in text and ("PGRST204" in text or "42703" in text)
 
@@ -112,7 +116,12 @@ class Remote:
 
     def push(self, items, versions):
         if items:
-            self.request("POST", "/rest/v1/items?on_conflict=workshop_id", items, UPSERT)
+            try:
+                self.request("POST", "/rest/v1/items?on_conflict=workshop_id", items, UPSERT)
+            except RemoteError as e:
+                if missing_column(e, "source_links") or missing_column(e, "channel_links"):
+                    raise RemoteError(NO_LINK_COLUMNS) from None
+                raise
         if versions:
             try:
                 self.request("POST", "/rest/v1/versions?on_conflict=workshop_id,hcontent", versions, UPSERT)
@@ -122,6 +131,16 @@ class Remote:
                 if missing_column(e, "namespaces"):
                     raise RemoteError(NO_NAMESPACES_COLUMN) from None
                 raise
+
+    def has_link_columns(self):
+        """Whether mods.items has source_links and channel_links."""
+        try:
+            self.request("GET", "/rest/v1/items?select=source_links,channel_links&limit=1")
+            return True
+        except RemoteError as e:
+            if missing_column(e, "source_links") or missing_column(e, "channel_links"):
+                return False
+            raise
 
     def push_creators(self, rows):
         if not rows:
@@ -255,13 +274,19 @@ def previous_from_remote(r):
     }
 
 
-def item_payload(item_row, newest, now):
-    """An items row: the item as polled, pointing at its newest finished version."""
-    return {
+def item_payload(item_row, newest, now, links=True):
+    """An items row: the item as polled, pointing at its newest finished version, with (unless
+    `links` is false) the source and channel links its Steam description and that version's
+    About.xml give."""
+    row = {
         "workshop_id": int(item_row["id"]), "title": item_row["title"] or "", "creator": item_row["creator"] or None,
         "created_at": iso(item_row["created"]), "updated_at": iso(newest["time_updated"]),
         "latest_hcontent": newest["hcontent"], "checked_at": iso(now),
     }
+    if links:
+        row["source_links"] = json.loads(item_row["source_links"] or "[]")
+        row["channel_links"] = json.loads(item_row["channel_links"] or "[]")
+    return row
 
 
 def creator_payload(c):
@@ -370,25 +395,48 @@ def sync(store, remote, now, batch=200, done=None, sentinel=None, flagged=None):
     run records not yet sent, then the creators' names read since the last send. Names go last so
     a creators table not made yet holds up nothing else. Returns (versions sent, items sent without
     a version); `done`, a dict, holds those counts and the events, runs and creators sent as they
-    grow, for a caller that reports them after an error."""
+    grow, for a caller that reports them after an error.
+
+    An items table without the link columns holds up nothing: items go without their links and
+    done["links_missing"] is set, and once the columns exist every item with links is sent again."""
     done = {} if done is None else done
     done.update(versions=0, items=0, events=0, runs=0, creators=0)
+    links = {"ok": True}
+    if store.get(LINKS_UNSENT) == "1":
+        if remote.has_link_columns():
+            store.resend_linked_items()
+            store.put(LINKS_UNSENT, 0)
+        else:
+            links["ok"] = False
+            done["links_missing"] = True
+
+    def push(rows, versions):
+        items = [item_payload(i, store.newest_done(i["id"]), now, links["ok"]) for i in rows]
+        try:
+            remote.push(items, versions)
+        except RemoteError as e:
+            if not links["ok"] or str(e) != NO_LINK_COLUMNS:
+                raise
+            links["ok"] = False
+            done["links_missing"] = True
+            store.put(LINKS_UNSENT, 1)
+            remote.push([item_payload(i, store.newest_done(i["id"]), now, False) for i in rows], versions)
+
     while True:
         rows = store.unsynced(batch)
         if not rows:
             break
         items = {}
         for v in rows:
-            if v["id"] not in items:
-                items[v["id"]] = item_payload(v, store.newest_done(v["id"]), now)
-        remote.push(list(items.values()), [version_payload(v) for v in rows])
+            items.setdefault(v["id"], v)
+        push(list(items.values()), [version_payload(v) for v in rows])
         store.mark_synced([(v["id"], v["hcontent"]) for v in rows], items)
         done["versions"] += len(rows)
     while True:
         rows = store.unsynced_items(batch)
         if not rows:
             break
-        remote.push([item_payload(i, store.newest_done(i["id"]), now) for i in rows], [])
+        push(rows, [])
         store.mark_synced([], [i["id"] for i in rows])
         done["items"] += len(rows)
     if sentinel is not None:

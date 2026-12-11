@@ -20,8 +20,16 @@ create table if not exists mods.items (
   updated_at      timestamptz,           -- upload time of the newest version seen
   latest_hcontent text,                  -- that version
   first_seen      timestamptz not null default now(),
-  checked_at      timestamptz not null default now()
+  checked_at      timestamptz not null default now(),
+  source_links    text[] not null default '{}',
+  channel_links   text[] not null default '{}'
 );
+
+-- source_links and channel_links: the links the item's own text gives, from its Steam description
+-- and its newest version's About.xml (description and <url>). A source link is a repository root
+-- (or an owner's page) on a code host; a channel link is a Discord invite, a QQ group or a GitHub
+-- or GitLab Pages site's root. A source link is a lead: nothing has read the repository to see
+-- that it holds this mod.
 
 -- versions: one row per uploaded version, keyed by its depot manifest id (hcontent_file).
 create table if not exists mods.versions (
@@ -101,7 +109,13 @@ create table if not exists mods.creators (
   checked_at     timestamptz not null default now()
 );
 
+-- A schema made before the link columns existed gains them here.
+alter table mods.items add column if not exists source_links text[] not null default '{}';
+alter table mods.items add column if not exists channel_links text[] not null default '{}';
+
 create index if not exists items_creator on mods.items (creator);
+create index if not exists items_source_links on mods.items using gin (source_links);
+create index if not exists items_channel_links on mods.items using gin (channel_links);
 
 -- An update merges what it brings into what the row holds. rim-sentinel's state lives in memory
 -- on its host, so after a reboot it sends an account with no name history and, when Steam leaves

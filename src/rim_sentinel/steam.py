@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import links
+
 APPID = 294100
 QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
 DETAILS = "https://api.steampowered.com/IPublishedFileService/GetDetails/v1/"
@@ -67,6 +69,8 @@ def normalize(d):
         "file_type": int(d.get("file_type") or 0),
         "banned": bool(d.get("banned")),
         "consumer_appid": int(d.get("consumer_appid") or 0),
+        # Source and channel links in the description; None when the record carried no description.
+        "links": links.extract(d["file_description"]) if "file_description" in d else None,
     }
 
 

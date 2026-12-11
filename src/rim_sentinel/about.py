@@ -1,4 +1,5 @@
-"""What a version's About/About.xml says: packageId, name, author, game versions, dependencies.
+"""What a version's About/About.xml says: packageId, name, author, game versions, dependencies,
+and the source and channel links its description and <url> give (links.py).
 
 The file is the uploader's text, so it is read defensively: a size cap, a BOM stripped, and a
 regular-expression fallback for files XML refuses (a bare `&` in a description is common). The
@@ -7,6 +8,8 @@ game itself is lenient the same way, so a file this falls back on still loads in
 
 import re
 import xml.etree.ElementTree as ET
+
+from . import links
 
 MAX_BYTES = 1_000_000
 ABOUT = "about/about.xml"
@@ -24,7 +27,7 @@ def empty(parse="missing"):
     return {
         "package_id": None, "package_id_raw": None, "name": None, "author": None,
         "supported_versions": [], "dependencies": [], "load_after": [], "load_before": [], "url": None,
-        "about_parse": parse,
+        "about_parse": parse, "links": links.extract(),
     }
 
 
@@ -106,19 +109,21 @@ def parse(data):
     out["load_after"] = _unique_lower(_by_version(root, "loadAfter"))
     out["load_before"] = _unique_lower(_by_version(root, "loadBefore"))
     out["url"] = _text(_child(root, "url")) or None
+    desc = _child(root, "description")
+    out["links"] = links.extract("".join(desc.itertext()) if desc is not None else "", out["url"])
     return out
 
 
 def _fallback(text):
     """A file XML refuses: take the top-level fields by pattern, after cutting the lists that
-    hold other mods' packageIds."""
+    hold other mods' packageIds. Every search here is linear in the file: a lazy match from each
+    opening tag to the end would be quadratic on a file of unclosed tags."""
     out = empty("fallback")
-    flags = re.IGNORECASE | re.DOTALL
-    own = re.sub(r"<(modDependencies|loadAfter|loadBefore|incompatibleWith)\w*>.*?</\1\w*>", "", text, flags=flags)
+    own = _cut_lists(text)
 
     def first(tag, src=own):
-        m = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", src, flags)
-        return m.group(1).strip() if m and "<" not in m.group(1) else ""
+        inner = _between(src, rf"<{tag}>", rf"</{tag}>")
+        return inner.strip() if inner is not None and "<" not in inner else ""
 
     pid = first("packageId")
     out["package_id_raw"] = pid or None
@@ -126,10 +131,66 @@ def _fallback(text):
     out["name"] = first("name") or None
     out["author"] = first("author") or None
     out["url"] = first("url") or None
-    sv = re.search(r"<supportedVersions>(.*?)</supportedVersions>", text, flags)
-    if sv:
-        out["supported_versions"] = [x.strip() for x in re.findall(r"<li>(.*?)</li>", sv.group(1), flags) if x.strip()]
-    deps = re.search(r"<modDependencies>(.*?)</modDependencies>", text, flags)
-    if deps:
-        out["dependencies"] = _unique_lower(re.findall(r"<packageId>\s*(.*?)\s*</packageId>", deps.group(1), flags))
+    sv = _between(text, r"<supportedVersions>", r"</supportedVersions>")
+    if sv is not None:
+        out["supported_versions"] = [x.strip() for x in _all_between(sv, r"<li>", r"</li>") if x.strip()]
+    deps = _between(text, r"<modDependencies>", r"</modDependencies>")
+    if deps is not None:
+        out["dependencies"] = _unique_lower(x.strip() for x in _all_between(deps, r"<packageId>", r"</packageId>"))
+    out["links"] = links.extract(raw_description(text), out["url"])
     return out
+
+
+def _between(text, open_pat, close_pat, pos=0):
+    """The text between the first match of open_pat at or after pos and the next match of
+    close_pat, or None. Patterns match without case."""
+    found = _between_at(text, open_pat, close_pat, pos)
+    return found[0] if found else None
+
+
+def _between_at(text, open_pat, close_pat, pos):
+    a = re.compile(open_pat, re.IGNORECASE).search(text, pos)
+    if not a:
+        return None
+    b = re.compile(close_pat, re.IGNORECASE).search(text, a.end())
+    return (text[a.end():b.start()], b.end()) if b else None
+
+
+def _all_between(text, open_pat, close_pat):
+    """Each span between open_pat and the next close_pat, in order. Stops at the first opening
+    with no closing after it, as there can be none after a later one either."""
+    out, pos = [], 0
+    while True:
+        found = _between_at(text, open_pat, close_pat, pos)
+        if not found:
+            return out
+        out.append(found[0])
+        pos = found[1]
+
+
+LIST_OPEN = re.compile(r"<(modDependencies|loadAfter|loadBefore|incompatibleWith)\w*>", re.IGNORECASE)
+
+
+def _cut_lists(text):
+    """The text without its dependency and load-order lists, each from its opening tag to the next
+    closing tag of the same name. A list with no closing tag is left in, as is every later list of
+    that name, so each name's closing tag is searched past the same text at most once."""
+    out, pos, unclosed = [], 0, set()
+    for m in LIST_OPEN.finditer(text):
+        name = m.group(1).lower()
+        if m.start() < pos or name in unclosed:
+            continue
+        b = re.compile(rf"</{name}\w*>", re.IGNORECASE).search(text, m.end())
+        if not b:
+            unclosed.add(name)
+            continue
+        out.append(text[pos:m.start()])
+        pos = b.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def raw_description(text):
+    """The text between <description> and the next </description> in a file read as text, or ""."""
+    found = _between(text, r"<description\b[^<>]*>", r"</description\s*>")
+    return found if found is not None else ""

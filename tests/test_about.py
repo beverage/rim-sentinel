@@ -61,3 +61,14 @@ def test_find_takes_the_root_about_without_case():
     files = [ManifestFile("1.6/About/About.xml", 1, "a"), ManifestFile("about/ABOUT.xml", 2, "b")]
     assert about.find(files).sha1 == "b"
     assert about.find(files[:1]) is None
+
+
+def test_links_come_from_the_description_and_url_even_when_xml_refuses_the_file():
+    good = (b"<ModMetaData><packageId>A.B</packageId><url>https://github.com/owner/mod/issues</url>"
+            b"<description>Wiki: https://owner.github.io/Mod/wiki.html</description></ModMetaData>")
+    assert about.parse(good)["links"] == {"source": ["https://github.com/owner/mod"],
+                                          "channel": ["https://owner.github.io/Mod/"]}
+    bad = good.replace(b"Wiki:", b"Wiki & more:")
+    parsed = about.parse(bad)
+    assert parsed["about_parse"] == "fallback" and parsed["links"] == about.parse(good)["links"]
+    assert about.parse(None)["links"] == {"source": [], "channel": []}

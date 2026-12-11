@@ -96,3 +96,10 @@ def test_user_files_pages_through_the_account_and_keeps_scannable_items():
     items = steam.user_files("k", "7656", get=fake, per_page=2)
     assert sorted(i["id"] for i in items) == ["1", "3"]       # 2 is a collection
     assert asked == [("7656", 1), ("7656", 2)]                 # a short page ends the listing
+
+
+def test_a_listing_record_carries_its_description_links_and_none_without_a_description():
+    from rim_sentinel import steam
+    with_desc = steam.normalize({"publishedfileid": "1", "file_description": "[url=https://github.com/o/r]src[/url]"})
+    assert with_desc["links"] == {"source": ["https://github.com/o/r"], "channel": []}
+    assert steam.normalize({"publishedfileid": "1"})["links"] is None

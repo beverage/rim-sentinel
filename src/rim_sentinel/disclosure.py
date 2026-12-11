@@ -10,6 +10,8 @@ and these patterns are words, not meaning.
 import re
 import xml.etree.ElementTree as ET
 
+from . import about as about_xml
+
 # The keys a disclosure check is made for.
 KEYS = ("identity-send|", "log-send|")
 MAX_TEXT = 200_000
@@ -86,8 +88,7 @@ def about_description(data):
                 return "".join(c.itertext())
         return ""
     except ET.ParseError:
-        m = re.search(r"<description\b[^>]*>(.*?)</description\s*>", text, re.IGNORECASE | re.DOTALL)
-        return m.group(1) if m else ""
+        return about_xml.raw_description(text)
 
 
 def english(text):
