@@ -12,6 +12,7 @@ Keys are coarse on purpose, so an ordinary update reads as no change:
   - URLs by host: `url|example.com`
   - files by class, description and file name, without the version folder
   - in-process script hosts by engine: `script-host|PowerShell`
+  - elevation and persistence by kind: `elevation|runas`, `persistence|scheduled task`
 Notes are left out except URL hosts. Each key carries the highest tier seen for it, so a
 process call that gains a shell string moves from review to alert.
 """
@@ -22,7 +23,7 @@ from pathlib import PurePosixPath
 # The rule set keys come from (key_of here and the scanner's classes); change this when either
 # changes. A profile records the rule set it was made under, and one without a record was made
 # under FIRST_RULES.
-RULES = "2026-12-11a"
+RULES = "2026-12-11b"
 FIRST_RULES = "2026-12-09"
 # Review-tier key classes and the rule set that introduced them. A profile made before a class
 # existed could not hold its keys, so they are not counted as gained against it. Alert classes
@@ -49,9 +50,10 @@ def key_of(f):
         return None
     if cls == "long-base64":
         return "long-base64"
-    # By what comes before the colon: the engine ("PowerShell: System.Management.Automation...")
-    # or what was read about the player ("Steam ID: Steamworks.SteamUser::GetSteamID, sent by ...").
-    if cls in ("script-host", "identity-send", "log-send"):
+    # By what comes before the colon: the engine ("PowerShell: System.Management.Automation..."),
+    # what was read about the player ("Steam ID: Steamworks.SteamUser::GetSteamID, sent by ...")
+    # or the kind of reach ("scheduled task: schtasks").
+    if cls in ("script-host", "identity-send", "log-send", "elevation", "persistence"):
         return f"{cls}|{what.split(':', 1)[0]}"
     if cls in FILE_CLASSES:
         name = PurePosixPath((f.get("File") or "").replace("\\", "/")).name.lower()

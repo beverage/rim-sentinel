@@ -25,8 +25,10 @@ SENT_DETAIL = ("count", "unchecked", "disclosure")
 PHRASES = {
     "bundled-interpreter": "ships a program interpreter that can run code outside the game",
     "disguised-binary": "ships a program disguised as another kind of file",
+    "elevation": "can ask for or act with administrator rights",
     "exfil-endpoint": "names a web address of a kind used to send data out",
     "mining": "contains cryptocurrency mining code",
+    "persistence": "can make code run on its own outside the game",
     "process": "can start other programs",
     "script-host": "can run scripts inside the game",
     "secret-path": "refers to places where browsers and other programs keep logins",
@@ -59,6 +61,10 @@ PHRASES = {
 }
 
 
+# Classes whose keys name an engine or a kind after the bar, listed after the class's phrase.
+KINDED = ("script-host", "elevation", "persistence")
+
+
 def level(kind):
     return "alert" if kind in ALERT_KINDS else "review"
 
@@ -81,14 +87,14 @@ def joined(parts):
 
 def capability_phrases(keys):
     """One phrase per class among the keys, in the order the classes first appear."""
-    out, engines = {}, {}
+    out, kinds = {}, {}
     for k in keys:
         cls = key_class(k)
-        if cls == "script-host" and "|" in k:
-            engines.setdefault(cls, []).append(k.split("|", 1)[1])
+        if cls in KINDED and "|" in k:
+            kinds.setdefault(cls, []).append(k.split("|", 1)[1])
         out.setdefault(cls, PHRASES.get(cls, f"has findings of the class {cls}"))
-    if "script-host" in engines:
-        out["script-host"] += f" ({', '.join(sorted(set(engines['script-host'])))})"
+    for cls, names in kinds.items():
+        out[cls] += f" ({', '.join(sorted(set(names)))})"
     return list(out.values())
 
 

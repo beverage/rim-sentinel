@@ -37,6 +37,18 @@ What rim-sentinel does not see, and why. The [README](../README.md#limits) has t
   shell strings. A COM object created by name can start a process (`WScript.Shell`) or run
   VBScript in-process (`MSScriptControl.ScriptControl`), and creating one is not an alert: the
   name `WScript` is a shell string, for review, and `MSScriptControl` is not flagged.
+- Elevation and persistence are found by the names they are written with: the `runas` verb,
+  task XML and `schtasks`, the SYSTEM account's SID, Run keys and startup folders (by path, or
+  by `SpecialFolder.Startup` loaded as a constant just before `GetFolderPath`), service
+  commands, startup hooks, a manifest asking for administrator rights, and the Windows calls
+  that change permissions, tokens and services, declared for P/Invoke or named alone in a
+  string. A name built at run time, kept encrypted, or reached through a COM object created by
+  a name the rules do not list, is not seen, and neither is code that arrives in a later update
+  until that update is scanned. Python code is read for mining strings only: a bundled
+  runtime's own modules, pip and the standard library's tests name `sudo` and `icacls` in help
+  text and tests. They are keyed by kind, so a mod already reported for a scheduled task that
+  changes what the task runs reads as no change. A tool that guards against these names them
+  too, to look for them, and is reported the same way.
 - `Application.OpenURL` is a note, not a process call, though a file path passed to it opens
   through the OS. So is `Process.Start` given only a fixed `http` or `https` address, loaded by
   the instruction just before the call, with no branch landing on the call: that opens the

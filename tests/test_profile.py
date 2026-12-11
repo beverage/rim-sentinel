@@ -33,6 +33,23 @@ def test_script_hosts_are_keyed_by_engine():
     assert profile.diff(prev, p | {"asm": ["a.dll"]})["alert"] == ["script-host|C# script", "script-host|PowerShell"]
 
 
+def test_elevation_and_persistence_are_keyed_by_kind():
+    # Another call or string of a kind already held is no new capability; another kind is.
+    prev = profile.build([
+        f("alert", "persistence", "scheduled task: schtasks"),
+        f("alert", "elevation", "runas: runas", where="Guard.Program::RunElevated"),
+    ], ["a.dll"])
+    assert prev["keys"] == {"persistence|scheduled task": "alert", "elevation|runas": "alert"}
+    cur = profile.build([
+        f("alert", "persistence", "scheduled task: <BootTrigger"),
+        f("alert", "persistence", "scheduled task: Microsoft.Win32.TaskScheduler.TaskService::.ctor (referenced, no call found)"),
+        f("alert", "elevation", "runas: -Verb RunAs", file="1.6/tools/up.ps1"),
+        f("alert", "elevation", "SYSTEM account: S-1-5-18"),
+        f("alert", "persistence", "autostart: CurrentVersion\\Run"),
+    ], ["a.dll"])
+    assert profile.diff(prev, cur)["alert"] == ["elevation|SYSTEM account", "persistence|autostart"]
+
+
 def test_notes_other_than_urls_are_left_out():
     assert profile.key_of(f("note", "emit", "System.Reflection.Emit.OpCodes::Call")) is None
     assert profile.key_of(f("note", "steam", "Steamworks.SteamUGC::GetItemState")) is None

@@ -129,6 +129,7 @@ sealed class AssemblyScan
                 var entry = imp.Name.IsNil ? md.GetString(m.Name) : md.GetString(imp.Name);
                 Add(Classes.Native, $"P/Invoke {module}!{entry}", where, null);
                 if (Rules.NativeProcess.IsMatch(entry)) Add(Classes.Process, $"P/Invoke {module}!{entry}", where, null);
+                if (Rules.ReachNative(entry) is ({ } rc, { } rk)) Add(rc, $"{rk}: P/Invoke {module}!{entry}", where, null);
             }
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -242,18 +243,20 @@ sealed class AssemblyScan
         catch (Exception e) when (e is not OutOfMemoryException) { return null; }
     }
 
-    // The calls (arg: a string loaded just before a call; at: the call's offset), the string
+    // The calls (arg: a string loaded just before a call; nums: the integer constants loaded by the
+    // one or two instructions just before it, last first; at: the call's offset), the string
     // literals and the offsets a branch or switch jumps to, in one method body. A body that stops
     // decoding partway keeps what was read before that, and counts as undecodable.
-    (List<(EntityHandle h, string arg, int at)> calls, List<string> strings, HashSet<int> targets) ReadBody(MethodDefinition m)
+    (List<(EntityHandle h, string arg, (int? last, int? prev) nums, int at)> calls, List<string> strings, HashSet<int> targets) ReadBody(MethodDefinition m)
     {
-        var calls = new List<(EntityHandle h, string arg, int at)>();
+        var calls = new List<(EntityHandle h, string arg, (int? last, int? prev) nums, int at)>();
         var strings = new List<string>();
         var targets = new HashSet<int>();
         try
         {
             var il = pe.GetMethodBody(m.RelativeVirtualAddress).GetILReader();
             string loaded = null;  // the string the previous instruction loaded, if it was ldstr
+            (int? last, int? prev) nums = (null, null);  // integer constants the previous instructions loaded
             while (il.RemainingBytes > 0)
             {
                 int at = il.Offset;
@@ -262,12 +265,15 @@ sealed class AssemblyScan
                 if (!Ops.TryGetValue(code, out var ot)) throw new BadImageFormatException($"opcode {code:X}");
                 var before = loaded;
                 loaded = null;
+                var numsBefore = nums;
+                int? num = code is >= 0x15 and <= 0x1E ? code - 0x16 : null;  // ldc.i4.m1 to ldc.i4.8
                 switch (ot)
                 {
                     case OperandType.InlineNone: break;
                     case OperandType.ShortInlineBrTarget: { int d = il.ReadSByte(); targets.Add(il.Offset + d); break; }
                     case OperandType.InlineBrTarget: { int d = il.ReadInt32(); targets.Add(il.Offset + d); break; }
-                    case OperandType.ShortInlineI: case OperandType.ShortInlineVar: il.ReadByte(); break;
+                    case OperandType.ShortInlineI: case OperandType.ShortInlineVar:
+                        { var b = il.ReadByte(); if (code == 0x1F) num = (sbyte)b; break; }  // ldc.i4.s
                     case OperandType.InlineVar: il.ReadUInt16(); break;
                     case OperandType.InlineI8: case OperandType.InlineR: il.ReadInt64(); break;
                     case OperandType.InlineSwitch:
@@ -285,10 +291,14 @@ sealed class AssemblyScan
                         strings.Add(loaded);
                         break;
                     case OperandType.InlineMethod: case OperandType.InlineField:
-                        calls.Add((MetadataTokens.EntityHandle(il.ReadInt32()), code == 0x28 ? before : null, at));  // 0x28: call
+                        calls.Add((MetadataTokens.EntityHandle(il.ReadInt32()), code == 0x28 ? before : null,
+                            code == 0x28 ? numsBefore : (null, null), at));  // 0x28: call
                         break;
+                    case OperandType.InlineI:
+                        { var v = il.ReadInt32(); if (code == 0x20) num = v; break; }  // ldc.i4
                     default: il.ReadInt32(); break;
                 }
+                nums = num is { } value ? (value, numsBefore.last) : (null, null);
             }
         }
         catch (Exception e) when (e is BadImageFormatException or ArgumentException or InvalidCastException)
@@ -301,7 +311,7 @@ sealed class AssemblyScan
 
     // What one method's calls reach, read together with the strings the method loads. A call
     // whose metadata does not decode is skipped, and the calls after it are still read.
-    void Calls(string where, List<(EntityHandle h, string arg, int at)> calls, List<string> strings, HashSet<int> targets)
+    void Calls(string where, List<(EntityHandle h, string arg, (int? last, int? prev) nums, int at)> calls, List<string> strings, HashSet<int> targets)
     {
         string context = Context(strings);
         // Joined, so Process.Start("cmd.exe", "/c ...") reads as one command line.
@@ -313,7 +323,7 @@ sealed class AssemblyScan
             if (Rules.PersonalFileString(s) is { } fk) Use(where).Files.TryAdd(fk, $"\"{Clip(s, 60)}\"");
             foreach (var host in Rules.HostsIn(s)) Use(where).Hosts.Add(host);
         }
-        foreach (var (h, arg, at) in calls)
+        foreach (var (h, arg, nums, at) in calls)
         {
             if (CalleeClass(h) is { } callee && callee != Use(where).Name) Use(where).Calls.Add(callee);
             (string type, string member, string first)? target;
@@ -344,6 +354,11 @@ sealed class AssemblyScan
                 else Add(c, what, where, context);
             }
             if (Rules.ScriptHost(type) is { } engine) Add(Classes.ScriptHost, $"{engine}: {what}", where, context);
+            if (Rules.ReachCall(type, member) is ({ } rc, { } rk)) Add(rc, $"{rk}: {what}", where, context);
+            // GetFolderPath(folder) has the folder last; GetFolderPath(folder, option) one before.
+            if (member == "GetFolderPath"
+                && Rules.ReachFolder(type, member, ParamCount(refHandle) == 2 ? nums.prev : nums.last) is ({ } fc, { } fk))
+                Add(fc, $"{fk}: {what} (startup folder)", where, context);
             if (send == null && Rules.Sends(type, member)) { send = what; Use(where).Send ??= what; }
             if (Rules.IdentityKind(type, member) is { } ik) Use(where).Identity.TryAdd(ik, what);
             if (Rules.PersonalFileKind(type, member) is { } pk) Use(where).Files.TryAdd(pk, what);
@@ -363,6 +378,7 @@ sealed class AssemblyScan
         foreach (var c in Rules.Call(target.Value.type, target.Value.member, target.Value.first))
             Add(c, what, "(referenced, no call found)", null);
         if (Rules.ScriptHost(target.Value.type) is { } engine) Add(Classes.ScriptHost, $"{engine}: {what}", "(referenced, no call found)", null);
+        if (Rules.ReachCall(target.Value.type, target.Value.member) is ({ } rc, { } rk)) Add(rc, $"{rk}: {what}", "(referenced, no call found)", null);
     });
 
     // 3. Every string literal in the user-string heap. The heap is walked entry by entry, each

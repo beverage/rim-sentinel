@@ -45,6 +45,11 @@ def test_each_hidden_place_is_checked_on_its_own():
     assert cli.canary_gaps(found) == ["mining in engine/app.exe.pyinstaller/PYZ.pyz/"]
 
 
+def test_a_class_is_checked_in_files_it_must_not_be_in():
+    found = complete() + [dict(f("elevation", "admin prompt: sudo -E"), File="tools/helper.py")]
+    assert cli.canary_gaps(found) == ["elevation wrongly in tools/helper.py"]
+
+
 def test_a_route_inside_a_tripped_class_is_checked():
     found = [x for x in complete() if (x["Class"], x["What"]) != ("shell-string", "iex")]
     assert cli.canary_gaps(found) == ["shell-string iex"]

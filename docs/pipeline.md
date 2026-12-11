@@ -78,7 +78,11 @@ Every step of a run in full. The [README](../README.md#what-a-version-goes-throu
      interpreter (Python, Node.js, Java, Perl, Ruby, PHP) or script host library, a script host
      run in the game's own process (PowerShell, IronPython, IronRuby, JavaScript, ClearScript,
      JScript.NET, Lua, Python through pythonnet, C# scripting), whether the code calls it,
-     references its types, compiles it in, or names it in a string to load by reflection, a
+     references its types, compiles it in, or names it in a string to load by reflection,
+     elevation (the `runas` verb, the SYSTEM account, an administrator run level or manifest,
+     changing permissions or a token's privileges) and persistence (a scheduled task, a Run key,
+     startup folder or login item, a service, a .NET startup hook or profiler), each keyed by
+     kind and found in an assembly, a script or a manifest, a
      webhook URL, browser or Discord token paths, Windows DPAPI, cryptocurrency mining strings
      (the stratum protocol's scheme and method names, miner programs, the big pools) in an
      assembly, a script or Python code, an
@@ -87,7 +91,7 @@ Every step of a run in full. The [README](../README.md#what-a-version-goes-throu
      reads on past the bad part and reports it);
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
-     loading assemblies from bytes, registry, and the rest of the 32 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 34 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have;
    - **repost** when an item Steam published at most 7 days before this, its first version,
      shares its packageId, or a namespace its assemblies define types in, with an older item by

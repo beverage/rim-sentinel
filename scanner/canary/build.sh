@@ -39,6 +39,17 @@ dotnet run --project "$here/crafted" -c Release --verbosity quiet -- "$out/craft
 cp "$here/bin/out/ModScanCanary.dll" "$out/Textures/icon.png"           # disguised-binary
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/native/libhelper.so"  # native-binary
 echo '# mod-scan canary: does nothing' > "$out/tools/setup.ps1"          # script-file
+# persistence from a script's text, elevation from a manifest beside a program, and none from
+# Python code, whose help text and tests name sudo
+echo 'Register-ScheduledTask -TaskName canary  # mod-scan canary: does nothing' > "$out/tools/task.ps1"
+cat > "$out/tools/canary.exe.manifest" <<'XML'
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo><security><requestedPrivileges>
+    <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
+  </requestedPrivileges></security></trustInfo>
+</assembly>
+XML
+echo 'print("run it with sudo -E to keep your environment")  # mod-scan canary' > "$out/tools/helper.py"
 mkdir -p "$out/engine/bin"
 { printf '\x7fELF'; head -c 60 /dev/zero; } > "$out/engine/bin/python3"     # bundled-interpreter
 mkdir -p "$out/engine/pwsh"

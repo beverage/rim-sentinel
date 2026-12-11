@@ -53,6 +53,13 @@ def test_summaries_say_what_changed_in_plain_words():
         "This new mod shares a package id or a code namespace with an older mod by another author: Old Mod (7).")
 
 
+def test_elevation_and_persistence_name_their_kinds():
+    keys = ["persistence|scheduled task", "elevation|runas", "persistence|autostart", "elevation|SYSTEM account"]
+    assert events.summary("alert", keys, None) == (
+        "This version can do something rim-sentinel alerts on: it can make code run on its own outside the game "
+        "(autostart, scheduled task) and can ask for or act with administrator rights (SYSTEM account, runas).")
+
+
 def test_a_creator_files_event_names_the_older_mods_that_hold_its_files():
     detail = {"items": [{"id": 11, "title": "Old A", "files": 3}, {"id": 12, "title": "Old B", "files": 1}]}
     assert events.summary("creator-files", ["process|System.Diagnostics.Process"], None, detail) == (

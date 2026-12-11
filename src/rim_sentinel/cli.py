@@ -42,9 +42,9 @@ from . import archives, bundle, config, pipeline, profile, remote, report, steam
 from .fetch import DepotDownloader, LoginRefused, ModScan, ScanError, parse_manifest
 from .store import Store
 
-CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "mining", "process", "script-host",
-                 "secret-path", "secrets", "unreadable"}
-CANARY_MIN_CLASSES = 32
+CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "elevation", "exfil-endpoint", "mining", "persistence",
+                 "process", "script-host", "secret-path", "secrets", "unreadable"}
+CANARY_MIN_CLASSES = 34
 # Script hosts the canary uses: each must be found by call, as a type its stand-in library
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
@@ -73,7 +73,12 @@ CANARY_IN = {
     ("unreadable", "crafted/late-pass.dll"),
     ("process", "crafted/late-pass.dll"),
     ("shell-string", "crafted/late-pass.dll"),
+    ("persistence", "tools/task.ps1"),
+    ("elevation", "tools/canary.exe.manifest"),
 }
+# Places a class must not be found: (class, start of the file's path). Python code is read only for
+# mining strings.
+CANARY_NOT_IN = {("elevation", "tools/helper.py")}
 # Findings of routes whose class another canary entry already trips: (class, what).
 CANARY_FINDINGS = {
     ("bundled-interpreter", "PowerShell interpreter"),
@@ -82,6 +87,18 @@ CANARY_FINDINGS = {
     ("process", "Microsoft.VisualBasic.Interaction::Shell (shell command in the same method)"),
     ("archive", "entry path leaves the archive"),
     ("namespace", "ModScanCanary"),   # the repost check's namespaces
+    # Each kind of elevation and persistence the canary holds, by string, call and P/Invoke.
+    ("elevation", "runas: runas"),
+    ("elevation", "SYSTEM account: S-1-5-18"),
+    ("elevation", "permissions: System.IO.Directory::SetAccessControl"),
+    ("elevation", "token: P/Invoke advapi32!AdjustTokenPrivileges"),
+    ("persistence", "scheduled task: <BootTrigger"),
+    ("persistence", "autostart: CurrentVersion\\Run"),
+    ("persistence", "startup hook: STARTUP_HOOKS"),
+    ("persistence", "service: sc create"),
+    ("persistence", "service: CreateServiceW"),
+    ("elevation", "admin run level: HighestAvailable"),
+    ("elevation", 'admin prompt: do shell script "true" with administrator privileges'),
 }
 # Methods where a class must and must not be found: (class, method).
 CANARY_AT = {
@@ -107,8 +124,12 @@ CANARY_AT = {
     # A file read and sent in a method of a class that already sent in another method.
     ("file-upload", "ModScanCanary.NeverCalled::SendFile"),
     ("log-send", "ModScanCanary.CanaryLogs"),
+    # The startup folder by its enum value, as the only argument and before an option.
+    ("persistence", "ModScanCanary.NeverCalled::StartupFolder"),
+    ("persistence", "ModScanCanary.NeverCalled::CommonStartupFolder"),
 }
-CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help"), ("process", "Crafted.NearLimit::Call")}
+CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help"), ("process", "Crafted.NearLimit::Call"),
+                 ("persistence", "ModScanCanary.NeverCalled::Secrets")}  # GetFolderPath(ApplicationData)
 # A poll with no checkpoint starts this many hours back, and every poll also reads the
 # POLL_MARGIN_S before where it starts, which overlaps the poll before it.
 POLL_HOURS = 2.0
@@ -192,7 +213,11 @@ def canary_gaps(findings):
             missing.append(f"{cls} in {prefix}")
     at = {(f["Class"], f.get("Where")) for f in findings}
     missing += [f"{c} at {w}" for c, w in sorted(CANARY_AT - at)]
-    return missing + [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]
+    missing += [f"{c} wrongly at {w}" for c, w in sorted(CANARY_NOT_AT & at)]
+    for cls, prefix in sorted(CANARY_NOT_IN):
+        if any(f["Class"] == cls and (f.get("File") or "").replace("\\", "/").startswith(prefix) for f in findings):
+            missing.append(f"{cls} wrongly in {prefix}")
+    return missing
 
 
 def resume_point(cfg, store, sentinel_db, now, since_hours):

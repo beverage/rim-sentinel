@@ -64,6 +64,78 @@ static class Rules
         (new(@"Mono\.CSharp\.Evaluator\b|Microsoft\.CodeAnalysis\.(?:CSharp\.|VisualBasic\.)?Scripting\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), "C# script"),
     };
 
+    // Reaching past the player's own rights or past the game's own run: asking for administrator
+    // rights, acting as the SYSTEM account, changing who may open a file (`elevation`); a program
+    // set to run at boot, at login or on a schedule, a service, or code put into another
+    // program's start (`persistence`). A mod has no reason for any of these, and a process alert
+    // alone cannot tell them from opening a folder. Findings name the kind first ("scheduled
+    // task: schtasks"), and a version's key is the kind. A tool that guards against these names
+    // them too, to look for them, and is reported the same way.
+    static readonly (Regex pattern, FindingClass c, string kind)[] ReachStrings =
+    {
+        // ProcessStartInfo.Verb's value, alone in its string; or PowerShell's switch.
+        (new(@"^\s*runas\s*$|-Verb\s+RunAs\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Elevation, "runas"),
+        (new(@"\brequireAdministrator\b|\bhighestAvailable\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Elevation, "admin run level"),
+        (new(@"\bS-1-5-18\b|NT AUTHORITY\\SYSTEM\b|\bLocalSystem\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Elevation, "SYSTEM account"),
+        (new(@"\bicacls\b|\btakeown\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Elevation, "permissions"),
+        // AppleScript's own form, not the phrase, which help text uses too.
+        (new(@"do shell script\b.*\bwith administrator privileges|\bsudo\s+-?\w|\bpkexec\b|AuthorizationExecuteWithPrivileges", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Elevation, "admin prompt"),
+        (new(@"schtasks|\bSchedule\.Service\b|0F87369F-A4E5-4CFC-BD3E-73E6154572DD|<(?:Boot|Logon)Trigger\b|schemas\.microsoft\.com/windows/2004/02/mit/task|Register-ScheduledTask|\bcrontab\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Persistence, "scheduled task"),
+        (new(@"CurrentVersion\\(?:Run|RunOnce|RunServices|RunServicesOnce|Policies\\Explorer\\Run)\b|Start Menu\\Programs\\Startup\b|\\Winlogon\b|Image File Execution Options|AppInit_DLLs|LaunchAgents|LaunchDaemons|\.config/autostart\b|\bsystemctl\s+(?:--user\s+)?enable\b|\bSMAppService\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Persistence, "autostart"),
+        (new(@"\bsc(?:\.exe)?\s+(?:create|config)\b|\bNew-Service\b|CurrentControlSet\\Services\\", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Persistence, "service"),
+        (new(@"STARTUP_HOOKS|\bCOR(?:ECLR)?_ENABLE_PROFILING\b|\bDOTNET_ADDITIONAL_DEPS\b|\bdoorstop_config\.ini\b", RegexOptions.IgnoreCase | RegexOptions.Compiled), Classes.Persistence, "startup hook"),
+    };
+
+    public static IEnumerable<(FindingClass c, string what)> ReachIn(string s)
+    {
+        foreach (var (pattern, c, kind) in ReachStrings)
+            if (pattern.Match(s) is { Success: true } m) yield return (c, $"{kind}: {m.Value.Trim()}");
+        // A native entry point named alone in a string, for GetProcAddress or NativeLibrary.GetExport.
+        if (s.Length <= 64 && ReachNative(s.Trim()) is ({ } nc, { } nk)) yield return (nc, $"{nk}: {s.Trim()}");
+    }
+
+    // The same reach by call, as (class, kind).
+    public static (FindingClass c, string kind)? ReachCall(string type, string member)
+    {
+        var t = StripGeneric(type);
+        if (member == "SetAccessControl" && t is "System.IO.File" or "System.IO.Directory" or "System.IO.FileInfo"
+                or "System.IO.DirectoryInfo" or "System.IO.FileSystemAclExtensions" or "Microsoft.Win32.RegistryKey")
+            return (Classes.Elevation, "permissions");
+        if (t.StartsWith("Microsoft.Win32.TaskScheduler.")) return (Classes.Persistence, "scheduled task");
+        if (t is "System.ServiceProcess.ServiceInstaller" or "System.Configuration.Install.ManagedInstallerClass")
+            return (Classes.Persistence, "service");
+        return null;
+    }
+
+    // And by native entry point, declared for P/Invoke or named in a string.
+    static readonly Regex NativeToken = new(
+        @"^(AdjustTokenPrivileges|CreateProcessAsUser\w*|CreateProcessWith(?:Token|Logon)W|ImpersonateLoggedOnUser|DuplicateTokenEx?|LogonUser[AW]?|SetTokenInformation)$",
+        RegexOptions.Compiled);
+    static readonly Regex NativePermissions = new(
+        @"^(SetNamedSecurityInfo[AW]?|SetSecurityInfo|SetFileSecurity[AW]?|SetKernelObjectSecurity)$", RegexOptions.Compiled);
+    static readonly Regex NativeService = new(@"^(CreateService[AW]?|ChangeServiceConfig2?[AW]?)$", RegexOptions.Compiled);
+    public static (FindingClass c, string kind)? ReachNative(string entry) =>
+        entry == "AuthorizationExecuteWithPrivileges" ? (Classes.Elevation, "admin prompt")
+        : NativeToken.IsMatch(entry) ? (Classes.Elevation, "token")
+        : NativePermissions.IsMatch(entry) ? (Classes.Elevation, "permissions")
+        : NativeService.IsMatch(entry) ? (Classes.Persistence, "service")
+        : null;
+
+    // Environment.GetFolderPath given the startup folder by its enum value, which leaves no path
+    // string: Startup is 7, CommonStartup 24.
+    public static (FindingClass c, string kind)? ReachFolder(string type, string member, int? folder) =>
+        StripGeneric(type) == "System.Environment" && member == "GetFolderPath" && folder is 7 or 24
+            ? (Classes.Persistence, "autostart") : null;
+
+    // A Windows application manifest asking to run as administrator, in a PE's resources or beside it.
+    static readonly Regex AdminManifest = new(@"level\s*=\s*[""'](requireAdministrator|highestAvailable)[""']",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public static string AdminManifestIn(string text) => AdminManifest.Match(text) is { Success: true } m ? m.Groups[1].Value : null;
+    // The run levels as they sit in a manifest's bytes, to find one without decoding a whole binary.
+    public static readonly byte[][] ManifestLevels = { "requireAdministrator"u8.ToArray(), "highestAvailable"u8.ToArray() };
+
     public static IEnumerable<FindingClass> Call(string type, string member, string first)
     {
         var t = StripGeneric(type);
@@ -249,6 +321,7 @@ static class Rules
         if (SecretPath.IsMatch(s)) yield return (Classes.SecretPath, SecretPath.Match(s).Value);
         if (Mining.Match(s) is { Success: true } mm) yield return (Classes.Mining, mm.Value.ToLowerInvariant());
         if (ShellMatch(s) is { Success: true } sm) yield return (Classes.ShellString, sm.Value);
+        foreach (var hit in ReachIn(s)) yield return hit;
         foreach (var (pattern, engine) in HostNames)
             if (pattern.Match(s) is { Success: true } hm) yield return (Classes.ScriptHost, $"{engine}: {hm.Value}");
         if (OddHost.IsMatch(s)) yield return (Classes.SuspiciousHost, OddHost.Match(s).Value);

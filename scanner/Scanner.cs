@@ -91,6 +91,8 @@ sealed class Scanner
             try { using var r = new PEReader(ImmutableArray.Create(bytes)); managed = r.HasMetadata; }
             catch (BadImageFormatException) { }
             if (BundledInterpreter(path, managed ? "managed (.NET)" : "native Windows") is { } interp) yield return interp;
+            if (AdminManifest(bytes) is { } level)
+                yield return new Finding(Classes.Elevation, $"admin manifest: {level}", null, managed ? "managed (.NET)" : "native");
             if (BackupExt.IsMatch(path))
                 yield return new Finding(Classes.BackupBinary, $"Windows executable named {ext}", null, managed ? "managed (.NET)" : "native");
             else if (DataExt.Contains(ext))
@@ -112,6 +114,8 @@ sealed class Scanner
                 : new Finding(Classes.NativeBinary, NativeExt.Contains(ext) ? $"{kind} binary" : $"{kind} binary named {ext}", null, null);
             yield break;
         }
+        if (ext == ".manifest")
+            foreach (var f in ScanText(path, "in a manifest", Text.Manifest)) yield return f;
         if (ScriptExt.Contains(ext) || shebang)
             yield return new Finding(Classes.ScriptFile, shebang && !ScriptExt.Contains(ext) ? $"script (#!) named {ext}" : $"{ext} file", null, null);
         else if (ArchiveExt.Contains(ext))
@@ -119,12 +123,19 @@ sealed class Scanner
         // A script's text, and the bytes of Python code (a .pyc, or a module rim-sentinel laid out
         // from a PyInstaller app), where string constants sit as plain text.
         if (ScriptExt.Contains(ext) || shebang || ext == ".pyc")
-            foreach (var f in ScanText(path, ext == ".pyc")) yield return f;
+            foreach (var f in ScanText(path, ext == ".pyc" ? "in Python code" : "in a script",
+                ext is ".pyc" or ".py" ? Text.Python : Text.Script)) yield return f;
     }
 
     const int TextCap = 8 << 20;  // bytes of one script or code file read for strings
 
-    static IEnumerable<Finding> ScanText(string path, bool code)
+    // What a text file is read for. Every kind for mining strings; a script also for elevation and
+    // persistence, and a manifest for the run level it asks for. Python code is not read for
+    // those: a bundled runtime's own modules, pip and the standard library's tests, name sudo and
+    // icacls in help text and in tests.
+    enum Text { Script, Python, Manifest }
+
+    static IEnumerable<Finding> ScanText(string path, string where, Text kind)
     {
         byte[] bytes;
         try
@@ -134,13 +145,35 @@ sealed class Scanner
             fs.ReadExactly(bytes);
         }
         catch (Exception) { yield break; }
-        foreach (var hit in Rules.MiningIn(Text(bytes)))
-            yield return new Finding(Classes.Mining, hit, null, code ? "in Python code" : "in a script");
+        var text = Decode(bytes);
+        foreach (var hit in Rules.MiningIn(text))
+            yield return new Finding(Classes.Mining, hit, null, where);
+        if (kind == Text.Script)
+            foreach (var (c, what) in Rules.ReachIn(text)) yield return new Finding(c, what, null, where);
+        if (kind == Text.Manifest && Rules.AdminManifestIn(text) is { } level)
+            yield return new Finding(Classes.Elevation, $"admin manifest: {level}", null, where);
+    }
+
+    // A manifest's run level in a binary's bytes: each place a level's name occurs is decoded with
+    // what comes before it, so a large binary is not decoded whole.
+    static string AdminManifest(byte[] bytes)
+    {
+        foreach (var word in Rules.ManifestLevels)
+            for (int from = 0; from < bytes.Length;)
+            {
+                int i = bytes.AsSpan(from).IndexOf(word);
+                if (i < 0) break;
+                i += from;
+                int start = Math.Max(0, i - 64), end = Math.Min(bytes.Length, i + word.Length + 1);
+                if (Rules.AdminManifestIn(Encoding.Latin1.GetString(bytes, start, end - start)) is { } level) return level;
+                from = i + 1;
+            }
+        return null;
     }
 
     // UTF-16 by its byte order mark, or by zero bytes in every other place (PowerShell's editor
     // saves UTF-16 without one); anything else as Latin-1, which keeps ASCII as it is in UTF-8.
-    static string Text(byte[] b)
+    static string Decode(byte[] b)
     {
         if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
         if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);

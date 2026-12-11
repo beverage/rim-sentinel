@@ -39,7 +39,7 @@ A version raises:
 | Event | When |
 |---|---|
 | **alert** | it gains an alert-tier key, or holds one when first seen |
-| **gain** | it gains a review-tier key: network, sending data, native code, loading assemblies from bytes, registry and the rest of the 32 alert and review classes |
+| **gain** | it gains a review-tier key: network, sending data, native code, loading assemblies from bytes, registry and the rest of the 34 alert and review classes |
 | **first-code** | the last version shipped no .dll or .exe and this one does |
 | **new-host**, **new-assembly** | it names a URL host, or ships an assembly name, the last version did not |
 | **repost** | a new item shares a packageId or namespace with an older item by another Steam account |
@@ -47,13 +47,15 @@ A version raises:
 | **bundle** | a bundled Python differs from what upstream published (see [Checking a bundled Python](#checking-a-bundled-python)) |
 
 The alert tier is process calls other than opening a fixed web address, bundled interpreters,
-script hosts run inside the game, webhook URLs, browser and Discord token paths, Windows DPAPI,
+script hosts run inside the game, elevation (administrator or SYSTEM rights, changed
+permissions), persistence (scheduled tasks, autostarts, services, startup hooks), webhook URLs,
+browser and Discord token paths, Windows DPAPI,
 cryptocurrency mining strings, executables named as images or text, and assemblies whose
 metadata the scanner cannot read to the end. An item seen for the first time is a baseline and
 raises only alerts, unless Steam published it at most 7 days before the upload; then its
 review-tier keys raise a gain too.
 
-Every run starts by scanning a canary mod that trips all 30 classes, with nine malformed
+Every run starts by scanning a canary mod that trips all 34 alert and review classes, with nine malformed
 assemblies built to stop the scan or hide what it finds. If the scan misses anything, the run
 stops with an alert. [scanner/canary/README.md](scanner/canary/README.md) lists what the canary
 holds, and [docs/pipeline.md](docs/pipeline.md) has every step above in full.

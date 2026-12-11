@@ -17,8 +17,10 @@ static class Classes
     // alert: raised when a version gains one, an item's first version included.
     public static readonly FindingClass BundledInterpreter = new("bundled-interpreter", "alert");
     public static readonly FindingClass DisguisedBinary = new("disguised-binary", "alert");
+    public static readonly FindingClass Elevation = new("elevation", "alert");  // administrator or SYSTEM rights, file permissions
     public static readonly FindingClass ExfilEndpoint = new("exfil-endpoint", "alert");
     public static readonly FindingClass Mining = new("mining", "alert");
+    public static readonly FindingClass Persistence = new("persistence", "alert");  // runs at boot, login or on a schedule, or in another program's start
     public static readonly FindingClass Process = new("process", "alert");
     public static readonly FindingClass ScriptHost = new("script-host", "alert");
     public static readonly FindingClass SecretPath = new("secret-path", "alert");

@@ -64,6 +64,26 @@ namespace ModScanCanary
         [DllImport("kernel32", EntryPoint = "CreateProcessW")]
         static extern bool CreateProcess(IntPtr app, IntPtr cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, IntPtr dir, IntPtr si, IntPtr pi);
 
+        // elevation: the runas verb, a folder's permissions changed, a token's privileges adjusted
+        static void Elevate() => Process.Start(new ProcessStartInfo("canary.exe") { Verb = "runas" });
+        static void Lock(string p, System.Security.AccessControl.DirectorySecurity s) => System.IO.Directory.SetAccessControl(p, s);
+        [DllImport("advapi32")] static extern bool AdjustTokenPrivileges(IntPtr t, bool off, IntPtr n, uint len, IntPtr p, IntPtr r);
+
+        // elevation: an administrator prompt from AppleScript
+        static string AdminPrompt() => "do shell script \"true\" with administrator privileges";
+
+        // persistence: a task run as SYSTEM at its highest run level at boot (elevation too), a login
+        // Run key, a startup hook, a service, a service entry point to resolve by name, and the
+        // startup folder by its enum value, with and without an option
+        static string BootTask() => "<Triggers><BootTrigger/></Triggers><Principals><Principal><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>";
+        static void RunKey() => Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        static string StartupHook() => "DOTNET_STARTUP_HOOKS";
+        static string Service() => "sc create canary binPath= canary.exe";
+        static string ServiceByName() => "CreateServiceW";
+        static string StartupFolder() => Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        static string CommonStartupFolder() =>
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup, Environment.SpecialFolderOption.DoNotVerify);
+
         // load-bytes (alert) and load-file (review)
         static void LoadBytes(byte[] b) => Assembly.Load(b);
         static void LoadFile(string p) => Assembly.LoadFrom(p);
