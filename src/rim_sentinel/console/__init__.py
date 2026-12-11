@@ -212,9 +212,9 @@ class Client:
             out += self.remote.sharing(pids, ns)
         return out
 
-    def names_of(self, steamids):
-        """{steamid: Steam name} for those of these creators whose name is known."""
-        return self.remote.names_of(steamids)
+    def creators_of(self, steamids):
+        """{steamid: {"name", "previous"}} for those of these creators whose name is known."""
+        return self.remote.creators_of(steamids)
 
     def dates_of(self, ids):
         """{workshop_id: created_at} for those of these items whose publication date is known."""
@@ -307,9 +307,9 @@ class LocalClient:
             return []
         return self.read(lambda s: s.sharing_any(pids, ns))
 
-    def names_of(self, steamids):
-        """{steamid: Steam name} for those of these creators whose name is known."""
-        return self.read(lambda s: s.names_of(steamids))
+    def creators_of(self, steamids):
+        """{steamid: {"name", "previous"}} for those of these creators whose name is known."""
+        return self.read(lambda s: s.creators_of(steamids))
 
     def dates_of(self, ids):
         """{workshop_id: created_at} for those of these items whose publication date is known."""
@@ -364,9 +364,9 @@ def is_new_item(row, prev):
     return prev is None and profile.fresh(epoch((row.get("items") or {}).get("created_at")), epoch(row.get("uploaded_at")))
 
 
-def build_entry(row, prev, shared=None, names=None):
+def build_entry(row, prev, shared=None, creators=None):
     """One feed entry. shared: rows for repost.merge, read for a fresh item's first version;
-    names: {steamid: Steam name} of creators."""
+    creators: {steamid: {"name", "previous"}}, the Steam accounts that uploaded the mods."""
     cur = {"keys": row.get("capabilities") or {}, "asm": row.get("assemblies") or [],
            "rules": row.get("rules") or profile.FIRST_RULES}
     item = row.get("items") or {}
@@ -380,13 +380,15 @@ def build_entry(row, prev, shared=None, names=None):
         if keys:
             events.append(["repost", keys])
     caps = sorted(cur["keys"].items(), key=lambda kv: (-profile.RANK.get(kv[1], 0), kv[0]))
+    account = (creators or {}).get(item.get("creator")) or {}
     return {
         "key": f"{row['workshop_id']}:{row['hcontent']}",
         "workshop_id": row["workshop_id"], "hcontent": row["hcontent"],
         "title": item.get("title") or row.get("name") or "", "item_created_at": item.get("created_at"),
         "name": row.get("name"), "package_id": row.get("package_id_raw") or row.get("package_id"),
         "author": row.get("author"), "creator": item.get("creator"),
-        "creator_name": (names or {}).get(item.get("creator")), "supported_versions": row.get("supported_versions") or [],
+        "creator_name": account.get("name"), "creator_previous": account.get("previous") or [],
+        "supported_versions": row.get("supported_versions") or [],
         "dependencies": row.get("dependencies") or [], "url": row.get("url"), "about_parse": row.get("about_parse"),
         "uploaded_at": row.get("uploaded_at"), "scanned_at": row.get("scanned_at"),
         "files": row.get("files"), "code_files": row.get("code_files"), "size": row.get("file_size"),
@@ -762,17 +764,17 @@ class Poller:
             except RemoteError as e:  # the feed goes on without the repost check; the header says why
                 warn = f"repost check is off: {e}"
                 self.log(warn)
-        names = {}
+        accounts = {}
         creators = {(r.get("items") or {}).get("creator") for r in fresh} - {None, ""}
         if creators:
             try:
-                names = self.client.names_of(creators)
+                accounts = self.client.creators_of(creators)
             except RemoteError as e:  # the feed goes on with About.xml's author only
                 warn = warn or f"creators' Steam names are off: {e}"
                 self.log(f"creators' Steam names are off: {e}")
         n = 0
         for r in sorted(fresh, key=lambda r: r["scanned_at"] or ""):
-            n += self.feed.upsert(build_entry(r, picked[id(r)], shared, names))
+            n += self.feed.upsert(build_entry(r, picked[id(r)], shared, accounts))
         for r in rows:
             t = ts(r.get("scanned_at"))
             if t and (self.newest is None or t > self.newest):

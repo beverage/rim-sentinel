@@ -73,7 +73,7 @@ def test_a_rename_keeps_the_old_name_and_an_account_steam_leaves_out_keeps_what_
     store.set_creators(["9"], {}, 4)
     r = store.unsynced_creators(10)[0]
     assert (r["name"], r["checked"], json.loads(r["previous"])) == ("Old", 4, ["Old", "New"])
-    assert store.names_of(["9", "8"]) == {"9": "Old"}
+    assert store.creators_of(["9", "8"]) == {"9": {"name": "Old", "previous": ["Old", "New"]}}
 
 
 def test_sync_sends_names_after_everything_else_and_marks_them_sent(store):
@@ -110,7 +110,7 @@ def test_names_reads_the_due_creators_and_records_what_steam_returned(cfg, store
     monkeypatch.setattr(steam, "players", players)
     assert cli.names(cfg, store, 10_000) == 2
     assert asked == [["100", "200"]]
-    assert store.names_of(["100", "200"]) == {"100": "Hundred"}
+    assert store.creators_of(["100", "200"]) == {"100": {"name": "Hundred", "previous": []}}
     assert cli.names(cfg, store, 10_001) == 0  # both were read just now, the missing one too
 
 
@@ -118,11 +118,11 @@ def test_the_console_shows_the_steam_name_beside_the_author(store, tmp_path):
     store.enqueue(item("1", "100"), "new", 1)
     store.set_creators(["100"], {"100": {"name": "Hundred", "profile_url": None}}, 1)
     client = console.LocalClient(tmp_path / "state.sqlite")
-    names = client.names_of({"100", "200"})
-    assert names == {"100": "Hundred"}
+    accounts = client.creators_of({"100", "200"})
+    assert accounts == {"100": {"name": "Hundred", "previous": []}}
     row = {"workshop_id": 1, "hcontent": "h1", "uploaded_at": "2026-12-09T10:00:00+00:00",
            "scanned_at": "2026-12-09T10:00:00+00:00", "capabilities": {}, "assemblies": [], "scan": "scanned",
            "author": "someone", "items": {"title": "Mod 1", "creator": "100"}}
-    e = console.build_entry(row, None, names=names)
-    assert (e["creator"], e["creator_name"]) == ("100", "Hundred")
+    e = console.build_entry(row, None, creators=accounts)
+    assert (e["creator"], e["creator_name"], e["creator_previous"]) == ("100", "Hundred", [])
     assert "hundred" in console.haystack(e)

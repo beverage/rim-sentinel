@@ -966,12 +966,13 @@ function meta(e) {
   }
   const up = parseTime(e.uploaded_at);
   if (up) bits.push(`uploaded ${clock(up)}`);
-  // About.xml's author is what the uploader typed; the Steam name is the account that uploaded it,
-  // which is what tells a continuation or a fork from the mod it came from.
-  const steamName = e.creator_name && e.creator_name !== e.author ? e.creator_name : null;
-  if (e.author || e.creator_name) {
-    m.append("by ", el("span", "by", e.author || e.creator_name));
-    if (steamName && e.author) m.append(" (Steam: ", el("span", "by", steamName), ")");
+  // "by" is the Steam account that uploaded the mod, which only that account can produce; About.xml's
+  // author is text anyone can copy, so it follows only when it names someone else, as a fork or a
+  // continuation's does. Until the account's name is read, "by" falls back to About.xml.
+  const by = e.creator_name || e.author;
+  if (by) {
+    m.append("by ", el("span", "by", by));
+    if (aboutDiffers(e)) m.append(" · About.xml: ", el("span", "by", e.author));
     if (bits.length) m.append(" · ");
   }
   m.append(bits.join(" · "));
@@ -1060,6 +1061,28 @@ function openWindow(e) {
   close.focus();
 }
 
+// About.xml names someone other than the Steam account that uploaded the mod.
+function aboutDiffers(e) {
+  return Boolean(e.creator_name && e.author
+    && e.author.trim().toLowerCase() !== e.creator_name.trim().toLowerCase());
+}
+
+// The uploader's Steam name as a link to the account's profile, which its id gives whatever the
+// account's custom address is.
+function uploader(e) {
+  const span = el("span");
+  if (e.creator_name) {
+    const a = el("a", null, e.creator_name);
+    a.href = `https://steamcommunity.com/profiles/${e.creator}`;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    span.append(a, ` (Steam account ${e.creator})`);
+  } else {
+    span.append(`Steam account ${e.creator} (name not read yet)`);
+  }
+  return span;
+}
+
 function details(e) {
   const box = el("div", "details");
   const dl = el("dl", "facts");
@@ -1077,6 +1100,9 @@ function details(e) {
     : e.new_item
       ? "none: Steam published this mod at most 7 days before this upload, so its review findings count as well as its alerts"
       : "none in the database: this is the first version seen, so only alerts count";
+  if (e.creator && /^\d+$/.test(e.creator)) add("Uploaded by", uploader(e));
+  if (e.creator_previous.length) add("Steam names before", e.creator_previous.join(", "));
+  add("About.xml author", e.author ? (aboutDiffers(e) ? `${e.author}: not the uploader` : e.author) : null);
   add("Compared with", prev);
   add("Scan", `${e.scan === "carried" ? "carried over (no code file changed)" : "scanned"} under rules ${e.rules}, ${full(parseTime(e.scanned_at))}`);
   add("Version", `${e.hcontent}, uploaded ${full(parseTime(e.uploaded_at))}`);

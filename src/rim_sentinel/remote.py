@@ -134,13 +134,16 @@ class Remote:
                 raise RemoteError(NO_CREATORS_TABLE) from None
             raise
 
-    def names_of(self, steamids, chunk=100):
-        """{steamid: name} for those of these accounts whose name is known."""
+    def creators_of(self, steamids, chunk=100):
+        """{steamid: {"name", "previous"}} for those of these accounts whose name is known;
+        previous: the names the account had before, oldest first."""
         ids, out = sorted({str(i) for i in steamids if i and str(i).isdigit()}), {}
         for k in range(0, len(ids), chunk):
-            q = urllib.parse.urlencode({"select": "steamid,name", "steamid": f"in.({','.join(ids[k:k + chunk])})",
-                                        "name": "not.is.null"}, safe="(),")
-            out.update({r["steamid"]: r["name"] for r in json.loads(self.request("GET", f"/rest/v1/creators?{q}") or b"[]")})
+            q = urllib.parse.urlencode({"select": "steamid,name,previous_names",
+                                        "steamid": f"in.({','.join(ids[k:k + chunk])})", "name": "not.is.null"},
+                                       safe="(),")
+            out.update({r["steamid"]: {"name": r["name"], "previous": r.get("previous_names") or []}
+                        for r in json.loads(self.request("GET", f"/rest/v1/creators?{q}") or b"[]")})
         return out
 
     def sharing(self, package_ids, namespaces, limit=5000):

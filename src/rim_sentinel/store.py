@@ -316,15 +316,17 @@ class Store:
                     " previous=excluded.previous, checked=excluded.checked, synced=0",
                     (sid, name, url, json.dumps(previous), now))
 
-    def names_of(self, steamids):
-        """{steamid: name} for those of these accounts whose name is known."""
+    def creators_of(self, steamids):
+        """{steamid: {"name", "previous"}} for those of these accounts whose name is known;
+        previous: the names the account had before, oldest first."""
         ids = sorted({str(i) for i in steamids if i})
         out = {}
         for k in range(0, len(ids), ID_CHUNK):
             chunk = ids[k:k + ID_CHUNK]
-            out.update({r["steamid"]: r["name"] for r in self.db.execute(
-                f"SELECT steamid, name FROM creators WHERE name IS NOT NULL AND steamid IN ({','.join('?' * len(chunk))})",
-                chunk)})
+            out.update({r["steamid"]: {"name": r["name"], "previous": json.loads(r["previous"] or "[]")}
+                        for r in self.db.execute(
+                f"SELECT steamid, name, previous FROM creators WHERE name IS NOT NULL AND steamid IN"
+                f" ({','.join('?' * len(chunk))})", chunk)})
         return out
 
     def unsynced_creators(self, limit):
