@@ -212,6 +212,10 @@ class Client:
             out += self.remote.sharing(pids, ns)
         return out
 
+    def names_of(self, steamids):
+        """{steamid: Steam name} for those of these creators whose name is known."""
+        return self.remote.names_of(steamids)
+
     def dates_of(self, ids):
         """{workshop_id: created_at} for those of these items whose publication date is known."""
         out = {}
@@ -303,6 +307,10 @@ class LocalClient:
             return []
         return self.read(lambda s: s.sharing_any(pids, ns))
 
+    def names_of(self, steamids):
+        """{steamid: Steam name} for those of these creators whose name is known."""
+        return self.read(lambda s: s.names_of(steamids))
+
     def dates_of(self, ids):
         """{workshop_id: created_at} for those of these items whose publication date is known."""
         return {int(i): iso(created) for i, created in self.read(lambda s: s.created_of(ids))}
@@ -356,8 +364,9 @@ def is_new_item(row, prev):
     return prev is None and profile.fresh(epoch((row.get("items") or {}).get("created_at")), epoch(row.get("uploaded_at")))
 
 
-def build_entry(row, prev, shared=None):
-    """One feed entry. shared: rows for repost.merge, read for a fresh item's first version."""
+def build_entry(row, prev, shared=None, names=None):
+    """One feed entry. shared: rows for repost.merge, read for a fresh item's first version;
+    names: {steamid: Steam name} of creators."""
     cur = {"keys": row.get("capabilities") or {}, "asm": row.get("assemblies") or [],
            "rules": row.get("rules") or profile.FIRST_RULES}
     item = row.get("items") or {}
@@ -376,7 +385,8 @@ def build_entry(row, prev, shared=None):
         "workshop_id": row["workshop_id"], "hcontent": row["hcontent"],
         "title": item.get("title") or row.get("name") or "", "item_created_at": item.get("created_at"),
         "name": row.get("name"), "package_id": row.get("package_id_raw") or row.get("package_id"),
-        "author": row.get("author"), "supported_versions": row.get("supported_versions") or [],
+        "author": row.get("author"), "creator": item.get("creator"),
+        "creator_name": (names or {}).get(item.get("creator")), "supported_versions": row.get("supported_versions") or [],
         "dependencies": row.get("dependencies") or [], "url": row.get("url"), "about_parse": row.get("about_parse"),
         "uploaded_at": row.get("uploaded_at"), "scanned_at": row.get("scanned_at"),
         "files": row.get("files"), "code_files": row.get("code_files"), "size": row.get("file_size"),
@@ -390,7 +400,8 @@ def build_entry(row, prev, shared=None):
 
 def haystack(e):
     """What the search box looks through: the page's search reads the same fields."""
-    parts = [e.get("title"), e.get("name"), e.get("package_id"), e.get("author"), str(e["workshop_id"]),
+    parts = [e.get("title"), e.get("name"), e.get("package_id"), e.get("author"), e.get("creator_name"),
+             str(e["workshop_id"]),
              e.get("hcontent"), *(k for k, _ in e.get("capabilities") or []), *(e.get("assemblies") or [])]
     return "\n".join(p or "" for p in parts).lower()
 
@@ -751,9 +762,17 @@ class Poller:
             except RemoteError as e:  # the feed goes on without the repost check; the header says why
                 warn = f"repost check is off: {e}"
                 self.log(warn)
+        names = {}
+        creators = {(r.get("items") or {}).get("creator") for r in fresh} - {None, ""}
+        if creators:
+            try:
+                names = self.client.names_of(creators)
+            except RemoteError as e:  # the feed goes on with About.xml's author only
+                warn = warn or f"creators' Steam names are off: {e}"
+                self.log(f"creators' Steam names are off: {e}")
         n = 0
         for r in sorted(fresh, key=lambda r: r["scanned_at"] or ""):
-            n += self.feed.upsert(build_entry(r, picked[id(r)], shared))
+            n += self.feed.upsert(build_entry(r, picked[id(r)], shared, names))
         for r in rows:
             t = ts(r.get("scanned_at"))
             if t and (self.newest is None or t > self.newest):

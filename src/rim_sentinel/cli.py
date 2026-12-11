@@ -117,6 +117,9 @@ POLL_MARGIN_S = 3600
 MAX_RESUME_S = 30 * 86400
 # How often a run compares Steam's current versions with Supabase's newest (and after a reboot).
 RECONCILE_EVERY_S = 86400
+# A creator's Steam name is read again after a week; a run reads at most this many (100 a request).
+NAME_MAX_AGE_S = 7 * 86400
+NAMES_PER_RUN = 1000
 HOST_ROUTES = (("call", lambda w: "::" in w), ("defines", lambda w: ": defines " in w),
                ("references", lambda w: ": references " in w))
 
@@ -288,6 +291,21 @@ def reconcile(cfg, store, remote_db, now, force=False):
     return added
 
 
+def names(cfg, store, now, limit=NAMES_PER_RUN):
+    """Read the Steam names of creators never read or read over a week ago. Returns how many
+    accounts were asked about."""
+    if not cfg.api_key:
+        return 0
+    due = store.creators_due(now, NAME_MAX_AGE_S, limit)
+    if not due:
+        return 0
+    found = steam.players(cfg.api_key, due)
+    store.set_creators(due, found, now)
+    say(cfg, f"names: read {len(found)} of {len(due)} creators' Steam names"
+             + (f"; {len(due) - len(found)} not returned (deleted or not an account)" if len(found) < len(due) else ""))
+    return len(due)
+
+
 def connect_sentinel(cfg, remote_db):
     """The sentinel schema beside remote_db, or None (said once) when it is not reachable."""
     if remote_db is None:
@@ -362,12 +380,14 @@ def sync(cfg, store, remote_db, sentinel_db=None):
         n, items = remote.sync(store, remote_db, int(time.time()), done=done, sentinel=sentinel_db,
                                flagged=cfg.data / "flagged")
         say(cfg, f"supabase: sent {n} versions" + (f", and the details of {items} items" if items else "")
-            + (f"; {done['events']} events and {done['runs']} run records" if sentinel_db is not None else ""))
+            + (f"; {done['events']} events and {done['runs']} run records" if sentinel_db is not None else "")
+            + (f"; {done['creators']} creators' names" if done["creators"] else ""))
     except remote.RemoteError as e:
         say(cfg, f"supabase: send stopped after {done.get('versions', 0)} versions, {done.get('items', 0)} items, "
                  f"{done.get('events', 0)} events and {done.get('runs', 0)} run records: {e}; "
                  f"{store.unsynced_count()} versions, {store.unsynced_item_count()} items and "
-                 f"{store.unsynced_event_count()} events wait for a later run")
+                 f"{store.unsynced_event_count()} events and {store.unsynced_creator_count()} creators' names "
+                 f"wait for a later run")
 
 
 def build_id():
@@ -410,6 +430,10 @@ def run(cfg, store, budget_min):
             rec["reconciled"] = reconcile(cfg, store, remote_db, int(time.time()))
         except (remote.RemoteError, steam.SteamError) as e:
             say(cfg, f"reconcile: stopped: {e}; the next run tries again")
+        try:
+            names(cfg, store, int(time.time()))
+        except steam.SteamError as e:
+            say(cfg, f"names: stopped: {e}; the next run tries again")
         fetcher = fetcher_for(cfg)
         left = budget_min * 60 - (time.time() - started)
         n, drained = scan(cfg, store, left, remote_db=remote_db, fetcher=fetcher)
@@ -547,6 +571,8 @@ def main(argv=None):
     bu.add_argument("--build", type=digits(8), help="python-build-standalone build date, if the BUILD file's hash names none")
     bu.add_argument("--bytecode", action="store_true", help="fetch the unmatched .pyc caches and read their headers")
     sub.add_parser("sync")
+    nm = sub.add_parser("names", help="read creators' Steam names now (a run reads them too)")
+    nm.add_argument("--limit", type=int, default=NAMES_PER_RUN)
     sz = sub.add_parser("sizes")
     sz.add_argument("--dry-run", action="store_true", help="count what would be filled, write nothing")
     sub.add_parser("selftest")
@@ -586,6 +612,10 @@ def main(argv=None):
             elif args.cmd == "sync":
                 remote_db = connect(cfg)
                 sync(cfg, store, remote_db, connect_sentinel(cfg, remote_db))
+            elif args.cmd == "names":
+                if not cfg.api_key:
+                    raise SystemExit("no Steam Web API key")
+                names(cfg, store, int(time.time()), args.limit)
             elif args.cmd == "sizes":
                 return sizes(cfg, store, connect(cfg), args.dry_run)
             elif args.cmd == "baseline":

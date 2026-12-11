@@ -10,6 +10,9 @@ So a poll also reads query_type 1, by publication date, back to the same floor.
 
 A version is the item's hcontent_file, the id of its depot manifest. A new value is a new
 upload, whatever the item's title or change notes say.
+
+The listings name an item's creator only by Steam ID. The name Steam shows for that account comes
+from ISteamUser/GetPlayerSummaries, which answers a private profile too.
 """
 
 import json
@@ -22,6 +25,7 @@ APPID = 294100
 QUERY = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
 DETAILS = "https://api.steampowered.com/IPublishedFileService/GetDetails/v1/"
 USER_FILES = "https://api.steampowered.com/IPublishedFileService/GetUserFiles/v1/"
+PLAYERS = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
 BY_LAST_UPDATE = 21
 BY_PUBLICATION = 1
 BY_SUBSCRIPTIONS = 9
@@ -175,3 +179,16 @@ def user_files(key, steamid, get=http_get, per_page=100, max_pages=5):
         if len(found) < per_page:
             break
     return list(out.values())
+
+
+def players(key, steamids, get=http_get, chunk=100):
+    """{steamid: {"name", "profile_url"}} of each account Steam returns; an id it does not return
+    (a deleted account, a malformed id) is left out."""
+    out, ids = {}, sorted({str(i) for i in steamids if str(i).isdigit()})
+    for i in range(0, len(ids), chunk):
+        q = urllib.parse.urlencode({"key": key, "steamids": ",".join(ids[i:i + chunk])})
+        for p in get(f"{PLAYERS}?{q}").get("response", {}).get("players", []):
+            sid = str(p.get("steamid") or "")
+            if sid:
+                out[sid] = {"name": p.get("personaname") or None, "profile_url": p.get("profileurl") or None}
+    return out

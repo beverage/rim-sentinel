@@ -127,6 +127,9 @@ class SharingClient:
     def versions_of(self, ids):
         return {}
 
+    def names_of(self, steamids):
+        return {}
+
     def sharing(self, rows):
         self.asked.append([r["workshop_id"] for r in rows])
         if self.fail:

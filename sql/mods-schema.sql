@@ -3,7 +3,8 @@
 -- project's SQL editor, then add `mods` to the exposed schemas (Project Settings, Data API).
 --
 -- Only facts a mod or Steam publishes, each with when it was read. No subscriber counts (they
--- change constantly) and nothing about modders beyond the raw creator id and author text.
+-- change constantly) and nothing about modders beyond the creator's Steam id and name and the
+-- author text.
 -- What rim-sentinel suspects lives in the sentinel schema (sql/sentinel-schema.sql), not here:
 -- mods holds only facts.
 
@@ -88,13 +89,57 @@ create index if not exists versions_newest on mods.versions (workshop_id, upload
 create index if not exists versions_namespaces on mods.versions using gin (namespaces);
 create index if not exists versions_synced_at on mods.versions (synced_at);
 
+-- creators: one row per Steam account that published an item rim-sentinel has seen, with the
+-- name Steam shows for it. The name is how a continuation or a fork tells itself apart from the
+-- mod it came from; About.xml's author text is whatever the uploader typed. Names change, so the
+-- ones an account had before stay in previous_names (from when rim-sentinel first read it).
+create table if not exists mods.creators (
+  steamid        text primary key,        -- as mods.items.creator holds it
+  name           text,                    -- Steam's display name when last read; null: Steam returned nothing
+  profile_url    text,
+  previous_names text[] not null default '{}',
+  checked_at     timestamptz not null default now()
+);
+
+create index if not exists items_creator on mods.items (creator);
+
+-- An update merges what it brings into what the row holds. rim-sentinel's state lives in memory
+-- on its host, so after a reboot it sends an account with no name history and, when Steam leaves
+-- the account out, with no name: the row keeps every name it had, and a known name and profile
+-- link are never replaced by nothing.
+create or replace function mods.merge_creator_names() returns trigger
+language plpgsql set search_path = '' as $$
+declare
+  merged text[];
+  n text;
+begin
+  merged := coalesce(old.previous_names, '{}');
+  new.name := coalesce(new.name, old.name);
+  new.profile_url := coalesce(new.profile_url, old.profile_url);
+  foreach n in array coalesce(new.previous_names, '{}')
+      || case when old.name is not null and old.name is distinct from new.name
+              then array[old.name] else '{}'::text[] end loop
+    if n is not null and not (n = any (merged)) then
+      merged := merged || n;
+    end if;
+  end loop;
+  new.previous_names := merged;
+  return new;
+end $$;
+
+drop trigger if exists creators_merge_names on mods.creators;
+create trigger creators_merge_names before update on mods.creators
+  for each row execute function mods.merge_creator_names();
+
 -- packages: every item that declares a packageId, from that item's newest version declaring it.
 -- Continuations and re-uploads share packageIds, so one packageId can have several items.
 create or replace view mods.packages with (security_invoker = on) as
 select distinct on (v.package_id, v.workshop_id)
-  v.package_id, v.workshop_id, i.title, v.name, v.author, v.supported_versions, v.uploaded_at, v.hcontent
+  v.package_id, v.workshop_id, i.title, v.name, v.author, v.supported_versions, v.uploaded_at, v.hcontent,
+  i.creator, c.name as creator_name
 from mods.versions v
 join mods.items i using (workshop_id)
+left join mods.creators c on c.steamid = i.creator
 where v.package_id is not null
 order by v.package_id, v.workshop_id, v.uploaded_at desc;
 
@@ -102,6 +147,7 @@ order by v.package_id, v.workshop_id, v.uploaded_at desc;
 -- secret key (service_role) and organization members do.
 alter table mods.items enable row level security;
 alter table mods.versions enable row level security;
+alter table mods.creators enable row level security;
 
 grant all on all tables in schema mods to service_role;
 alter default privileges in schema mods grant all on tables to service_role;

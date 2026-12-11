@@ -328,7 +328,7 @@ def test_an_old_state_file_sends_each_item_once_more(env, tmp_path):
     from rim_sentinel import store as store_mod
     old = tmp_path / "old.sqlite"
     db = sqlite3.connect(old)
-    db.executescript(store_mod.SCHEMA.replace(",\n    synced INTEGER DEFAULT 0)", ")"))
+    db.executescript(store_mod.SCHEMA.replace("created INTEGER,\n    synced INTEGER DEFAULT 0)", "created INTEGER)"))
     db.execute("INSERT INTO items(id, title, creator, subs, seen, created) VALUES('42','Some Mod','1',5,1,7)")
     db.execute("INSERT INTO items(id, title, creator, subs, seen, created) VALUES('43','Queued','1',5,1,7)")
     db.execute("INSERT INTO versions(id, hcontent, time_updated, status, profile, files, meta, done, synced)"
@@ -365,7 +365,7 @@ def test_a_send_that_stops_on_items_still_counts_the_versions_it_sent(env):
     done = {}
     with pytest.raises(pipeline_remote.RemoteError):
         pipeline_remote.sync(store, ItemsDown(), 2000, done=done)
-    assert done == {"versions": 1, "items": 0, "events": 0, "runs": 0}
+    assert done == {"versions": 1, "items": 0, "events": 0, "runs": 0, "creators": 0}
     assert store.unsynced_count() == 0 and store.unsynced_item_count() == 1
 
 

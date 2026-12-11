@@ -563,7 +563,7 @@ function applySummary(s) {
 // The page's own copy of the server's search, for a row it already holds.
 function matches(e, q) {
   if (!q) return true;
-  const hay = [e.title, e.name, e.package_id, e.author, String(e.workshop_id), e.hcontent,
+  const hay = [e.title, e.name, e.package_id, e.author, e.creator_name, String(e.workshop_id), e.hcontent,
     ...e.capabilities.map((c) => c[0]), ...e.assemblies].map((x) => x || "").join("\n").toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
@@ -966,8 +966,12 @@ function meta(e) {
   }
   const up = parseTime(e.uploaded_at);
   if (up) bits.push(`uploaded ${clock(up)}`);
-  if (e.author) {
-    m.append("by ", el("span", "by", e.author));
+  // About.xml's author is what the uploader typed; the Steam name is the account that uploaded it,
+  // which is what tells a continuation or a fork from the mod it came from.
+  const steamName = e.creator_name && e.creator_name !== e.author ? e.creator_name : null;
+  if (e.author || e.creator_name) {
+    m.append("by ", el("span", "by", e.author || e.creator_name));
+    if (steamName && e.author) m.append(" (Steam: ", el("span", "by", steamName), ")");
     if (bits.length) m.append(" · ");
   }
   m.append(bits.join(" · "));

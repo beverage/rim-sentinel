@@ -164,8 +164,9 @@ last argument.
 ### Commands
 
 ```
-rim-sentinel run [--budget-min 25]   self-test, poll, compare Steam with Supabase once a day, scan
-                                     the queue, read missing About.xml files, send to Supabase
+rim-sentinel run [--budget-min 25]   self-test, poll, compare Steam with Supabase once a day, read
+                                     creators' Steam names, scan the queue, read missing About.xml
+                                     files, send to Supabase
                                      with a record of the run, write today's digest
 rim-sentinel poll [--since-hours 2]  queue versions uploaded since the checkpoint
 rim-sentinel reconcile               queue each item's current version on Steam where Supabase
@@ -176,7 +177,10 @@ rim-sentinel about [--limit N]       read About.xml for versions scanned before 
 rim-sentinel rescan ITEM...          scan each item's newest version again, after a rule change
 rim-sentinel bundle ITEM [--hcontent H] [--manifest FILE] [--build YYYYMMDD] [--bytecode]
                                      compare a bundled Python with upstream (below)
-rim-sentinel sync                    send finished versions, events and run records to Supabase
+rim-sentinel sync                    send finished versions, events, run records and creators'
+                                     names to Supabase
+rim-sentinel names [--limit 1000]    read the Steam names of creators never read or read over a
+                                     week ago (a run does this too)
 rim-sentinel sizes [--dry-run]       fill file_size for versions Supabase holds without one
 rim-sentinel selftest                scan the canary; exit 3 unless it trips what it should
 rim-sentinel report [--day YYYY-MM-DD]

@@ -1,6 +1,7 @@
 """The mods and sentinel schemas in Supabase, through their REST interface.
 
-rim-sentinel pushes every finished version to mods (item and version rows: facts only) and, when
+rim-sentinel pushes every finished version to mods (item and version rows: facts only), and the
+Steam name of each item's creator, and, when
 its local state has no earlier version of an item, as after a data folder in memory is cleared,
 reads the item's newest version back from there to compare with. What it suspects goes to
 sentinel: its events, the evidence behind them, and a record of each run, which says what stretch
@@ -29,6 +30,8 @@ NO_SIZE_COLUMN = ("the file_size column is missing: run sql/mods-schema.sql's "
                   "`alter table mods.versions add column` line in the SQL editor")
 NO_NAMESPACES_COLUMN = ("the namespaces column is missing: run sql/mods-schema.sql's `alter table mods.versions "
                         "add column if not exists namespaces` line and its index in the SQL editor")
+NO_CREATORS_TABLE = ("the creators table is missing: run sql/mods-schema.sql's `create table if not exists "
+                     "mods.creators` block and the packages view after it in the SQL editor")
 # What a packageId or namespace may hold to go into a filter unquoted: RimWorld's packageIds are
 # letters, digits, dots and underscores, and so are ordinary namespaces.
 PLAIN = re.compile(r"^[A-Za-z0-9_.]+$")
@@ -119,6 +122,26 @@ class Remote:
                 if missing_column(e, "namespaces"):
                     raise RemoteError(NO_NAMESPACES_COLUMN) from None
                 raise
+
+    def push_creators(self, rows):
+        if not rows:
+            return
+        try:
+            self.request("POST", "/rest/v1/creators?on_conflict=steamid", rows, UPSERT)
+        except RemoteError as e:
+            text = str(e)
+            if "creators" in text and ("PGRST205" in text or "42P01" in text):
+                raise RemoteError(NO_CREATORS_TABLE) from None
+            raise
+
+    def names_of(self, steamids, chunk=100):
+        """{steamid: name} for those of these accounts whose name is known."""
+        ids, out = sorted({str(i) for i in steamids if i and str(i).isdigit()}), {}
+        for k in range(0, len(ids), chunk):
+            q = urllib.parse.urlencode({"select": "steamid,name", "steamid": f"in.({','.join(ids[k:k + chunk])})",
+                                        "name": "not.is.null"}, safe="(),")
+            out.update({r["steamid"]: r["name"] for r in json.loads(self.request("GET", f"/rest/v1/creators?{q}") or b"[]")})
+        return out
 
     def sharing(self, package_ids, namespaces, limit=5000):
         """Versions whose packageId is one of package_ids or that define any of namespaces, as rows
@@ -238,6 +261,12 @@ def item_payload(item_row, newest, now):
     }
 
 
+def creator_payload(c):
+    """A creators row: the account's Steam name when last read, and the names it had before."""
+    return {"steamid": c["steamid"], "name": c["name"], "profile_url": c["profile_url"],
+            "previous_names": json.loads(c["previous"] or "[]"), "checked_at": iso(c["checked"])}
+
+
 def version_payload(v):
     meta = json.loads(v["meta"] or "{}")
     prof = json.loads(v["profile"] or "{}")
@@ -335,11 +364,12 @@ def sync_sentinel(store, sentinel, done, batch=200, flagged=None):
 def sync(store, remote, now, batch=200, done=None, sentinel=None, flagged=None):
     """Send every finished version not yet sent, with its item, then every item whose title,
     creator or publication time changed since it was sent, then (with `sentinel`) the events and
-    run records not yet sent. Returns (versions sent, items sent without a version); `done`, a
-    dict, holds those counts and the events and runs sent as they grow, for a caller that reports
-    them after an error."""
+    run records not yet sent, then the creators' names read since the last send. Names go last so
+    a creators table not made yet holds up nothing else. Returns (versions sent, items sent without
+    a version); `done`, a dict, holds those counts and the events, runs and creators sent as they
+    grow, for a caller that reports them after an error."""
     done = {} if done is None else done
-    done.update(versions=0, items=0, events=0, runs=0)
+    done.update(versions=0, items=0, events=0, runs=0, creators=0)
     while True:
         rows = store.unsynced(batch)
         if not rows:
@@ -360,6 +390,13 @@ def sync(store, remote, now, batch=200, done=None, sentinel=None, flagged=None):
         done["items"] += len(rows)
     if sentinel is not None:
         sync_sentinel(store, sentinel, done, batch, flagged)
+    while True:
+        rows = store.unsynced_creators(batch)
+        if not rows:
+            break
+        remote.push_creators([creator_payload(c) for c in rows])
+        store.mark_creators_synced([c["steamid"] for c in rows])
+        done["creators"] += len(rows)
     return done["versions"], done["items"]
 
 

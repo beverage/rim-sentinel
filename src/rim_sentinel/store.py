@@ -5,7 +5,8 @@ that cannot reach Supabase loses nothing: the next one sends it. Events and runs
 way for the sentinel schema; an event goes only after its version, which it refers to. An item is marked unsynced the
 same way when its title, creator or publication time changes, so Supabase gets the change even
 when no new version comes with it. Subscriber counts stay here, to order the queue, and are
-never sent.
+never sent. Each creator's Steam name is kept beside the items, with the names it had before, and
+is sent whenever it is read again.
 """
 
 import json
@@ -27,6 +28,9 @@ CREATE TABLE IF NOT EXISTS events(
     rules TEXT, summary TEXT, evidence TEXT, synced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS runs(
     n INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT, synced INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS creators(
+    steamid TEXT PRIMARY KEY, name TEXT, profile_url TEXT, previous TEXT, checked INTEGER,
+    synced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -282,6 +286,56 @@ class Store:
         return self.db.execute(
             "SELECT v.*, i.title, i.creator, i.created FROM versions v JOIN items i USING(id)"
             " WHERE v.status IN ('scanned','carried') AND v.synced=0 ORDER BY v.done LIMIT ?", (limit,)).fetchall()
+
+    def creators_due(self, now, max_age, limit):
+        """Creators of known items whose name was never read, then those read more than max_age
+        seconds before now, longest unread first."""
+        return [r[0] for r in self.db.execute(
+            "SELECT s.creator FROM (SELECT DISTINCT creator FROM items WHERE creator IS NOT NULL AND creator<>'') s"
+            " LEFT JOIN creators c ON c.steamid=s.creator WHERE c.checked IS NULL OR c.checked<?"
+            " ORDER BY COALESCE(c.checked, 0), s.creator LIMIT ?", (now - max_age, limit))]
+
+    def set_creators(self, asked, found, now):
+        """Record a name lookup: `found` ({steamid: {"name", "profile_url"}}) for the accounts Steam
+        returned, of those `asked`. A changed name keeps the one before it in `previous`; an account
+        Steam did not return keeps what was known. Every account asked is sent again."""
+        with self.db:
+            for sid in asked:
+                sid = str(sid)
+                old = self.db.execute("SELECT * FROM creators WHERE steamid=?", (sid,)).fetchone()
+                name, url = (old["name"], old["profile_url"]) if old else (None, None)
+                previous = json.loads(old["previous"] or "[]") if old else []
+                if sid in found:
+                    new = found[sid]
+                    if name and new["name"] and new["name"] != name and name not in previous:
+                        previous.append(name)
+                    name, url = new["name"] or name, new["profile_url"] or url
+                self.db.execute(
+                    "INSERT INTO creators(steamid, name, profile_url, previous, checked, synced) VALUES(?,?,?,?,?,0)"
+                    " ON CONFLICT(steamid) DO UPDATE SET name=excluded.name, profile_url=excluded.profile_url,"
+                    " previous=excluded.previous, checked=excluded.checked, synced=0",
+                    (sid, name, url, json.dumps(previous), now))
+
+    def names_of(self, steamids):
+        """{steamid: name} for those of these accounts whose name is known."""
+        ids = sorted({str(i) for i in steamids if i})
+        out = {}
+        for k in range(0, len(ids), ID_CHUNK):
+            chunk = ids[k:k + ID_CHUNK]
+            out.update({r["steamid"]: r["name"] for r in self.db.execute(
+                f"SELECT steamid, name FROM creators WHERE name IS NOT NULL AND steamid IN ({','.join('?' * len(chunk))})",
+                chunk)})
+        return out
+
+    def unsynced_creators(self, limit):
+        return self.db.execute("SELECT * FROM creators WHERE synced=0 ORDER BY steamid LIMIT ?", (limit,)).fetchall()
+
+    def unsynced_creator_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM creators WHERE synced=0").fetchone()[0]
+
+    def mark_creators_synced(self, steamids):
+        with self.db:
+            self.db.executemany("UPDATE creators SET synced=1 WHERE steamid=?", [(str(i),) for i in steamids])
 
     def file_size(self, item_id, hcontent):
         """The version's size as Steam's listing gave it, or None when not known here."""
