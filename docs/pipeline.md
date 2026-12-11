@@ -60,7 +60,15 @@ Every step of a run in full. The [README](../README.md#what-a-version-goes-throu
    `identity-send|<what it read>`, and one that reads the game log or saves and sends gets
    `log-send|game log` or `log-send|saves`; a class counts as reading what it reaches through
    the assembly's own calls, two calls deep. These are signs to read the class, since a static
-   read cannot follow the value to the send. A mod that only downloaded with `HttpClient`
+   read cannot follow the value to the send. An event for either also says whether the mod's
+   Steam description and the description in its About.xml mention collecting or sending data
+   (telemetry, analytics, usage data, uploads, a Steam ID and the like): the event's
+   `disclosure` lists each topic with the words around it, and its summary ends with one
+   sentence on it. A mod that says nothing in either place is the one to read first. A denial
+   ("no telemetry") is marked `denied` and the sentence says the text denies it. The check matches
+   English words, so a mention is not proof of honest disclosure, a support line such as "upload
+   your log" counts as one, and a description mostly in another script is reported as not checked. For it, About.xml is downloaded with every version whose code
+   changed. A mod that only downloaded with `HttpClient`
    and starts posting with it is then a gain. A key class added by a later rule set is not
    counted as gained against a version scanned before it existed.
    A version raises:

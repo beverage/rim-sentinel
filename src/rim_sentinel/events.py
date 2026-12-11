@@ -10,7 +10,7 @@ hit (up to EVIDENCE_MAX); for any other, the first SAMPLES.
 import json
 from pathlib import Path
 
-from . import profile
+from . import disclosure, profile
 
 # Kinds a person is alerted on; every other kind is for review.
 ALERT_KINDS = {"alert", "bundle"}
@@ -19,7 +19,7 @@ EVIDENCE_MAX = 200
 CONTEXT_MAX = 500
 # Fields of an event's local detail that go to Supabase. Titles, subscriber counts, samples and
 # local paths stay here: titles and counts are the item's, samples are evidence.
-SENT_DETAIL = ("count", "unchecked")
+SENT_DETAIL = ("count", "unchecked", "disclosure")
 
 # What a key's class means, as a phrase that follows "it".
 PHRASES = {
@@ -93,8 +93,14 @@ def capability_phrases(keys):
 
 
 def summary(kind, keys, previous, detail=None):
-    """One plain sentence on what the event says about the version."""
-    detail = detail or {}
+    """Plain sentences on what the event says about the version, and, for identity-send or
+    log-send, what the mod's own text says about it."""
+    out = _summary(kind, keys, previous, detail or {})
+    told = (detail or {}).get("disclosure")
+    return f"{out} {disclosure.sentence(told)}" if told else out
+
+
+def _summary(kind, keys, previous, detail):
     this = "This update" if previous else "This version"
     if kind == "alert":
         return f"{this} can do something rim-sentinel alerts on: it {joined(capability_phrases(keys))}."

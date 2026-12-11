@@ -939,3 +939,48 @@ def test_a_base_library_is_read_from_the_download_and_compared_on_a_later_retry(
     (line,) = pipeline.retry_bundles(cfg, store, time.time() + 60)
     assert "4 identical, 0 differ, 0 from no upstream archive" in line and "alert" not in line
     assert SOURCE_URL in up.calls
+
+
+IDENTITY = {"Tier": "review", "Class": "identity-send", "What": "Steam ID: Steamworks.SteamUser::GetSteamID, sent by X",
+            "Where": "A.Sender", "Context": None, "File": "Assemblies/Foo.dll"}
+
+
+def test_a_gained_identity_send_says_what_the_mods_own_text_tells_the_player(env, monkeypatch):
+    cfg, store, _, scanner = env
+    fetcher = AboutFetcher()
+    about = ("<ModMetaData><packageId>Some.Mod</packageId><name>N</name>"
+             "<description>Adds furniture.</description></ModMetaData>").encode()
+    fetcher.versions = {"h1": [DLL, ("About/About.xml", 100, "x" * 40)],
+                        "h2": [("1.6/Assemblies/Foo.dll", 5000, "b" * 40), ("About/About.xml", 100, "x" * 40)]}
+    fetcher.abouts = {"h1": about, "h2": about}
+    scanner.by_version = {"h1": [], "h2": [IDENTITY]}
+    asked = []
+    monkeypatch.setattr(pipeline.steam, "description", lambda key, item_id, get=None: asked.append(item_id) or "Fancy chairs.")
+
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    store.enqueue(item("h2", 200), "update", 2000)
+    run_one(cfg, store, fetcher, scanner, 2001)
+
+    # The unchanged About.xml rides with the new code, for its description.
+    assert fetcher.downloads[-1] == ("h2", ["1.6/Assemblies/Foo.dll", "About/About.xml"])
+    assert asked == ["42"]
+    row = store.db.execute("SELECT detail, summary FROM events WHERE kind='gain'").fetchone()
+    assert json.loads(row["detail"])["disclosure"] == {"steam": [], "about": []}
+    assert row["summary"].endswith("Neither its Steam description nor its About.xml description "
+                                   "mentions collecting or sending data.")
+
+
+def test_a_steam_failure_leaves_the_disclosure_unread_and_the_event_goes_out(env, monkeypatch):
+    cfg, store, fetcher, scanner = env
+    fetcher.versions = {"h1": [DLL]}
+    scanner.by_version = {"h1": [IDENTITY]}
+
+    def down(key, item_id, get=None):
+        raise OSError("steam down")
+    monkeypatch.setattr(pipeline.steam, "description", down)
+    store.enqueue(item("h1", 100), "new", 1000)
+    run_one(cfg, store, fetcher, scanner, 1001)
+    row = store.db.execute("SELECT detail, summary FROM events WHERE kind='gain'").fetchone()
+    assert json.loads(row["detail"])["disclosure"] == {"steam": None, "about": None}
+    assert row["summary"].endswith("The Steam description and the About.xml description could not be read.")

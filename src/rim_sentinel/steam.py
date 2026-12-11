@@ -45,7 +45,8 @@ def http_get(url, timeout=30, tries=4):
                 break
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             last = type(e).__name__
-        time.sleep(min(30, 3 * 2**attempt))
+        if attempt + 1 < tries:
+            time.sleep(min(30, 3 * 2**attempt))
     raise SteamError(f"Steam Web API failed: {last}")
 
 
@@ -133,6 +134,15 @@ def details(key, ids, get=http_get, chunk=100):
                 it = normalize(d)
                 out[it["id"]] = it
     return out
+
+
+def description(key, item_id, get=http_get):
+    """An item's full Steam description, or None when Steam does not return the item."""
+    q = urllib.parse.urlencode({"key": key, "publishedfileids[0]": str(item_id)})
+    for d in get(f"{DETAILS}?{q}").get("response", {}).get("publishedfiledetails", []):
+        if d.get("result", 1) == 1:
+            return d.get("file_description") or ""
+    return None
 
 
 def top(key, n, get=http_get):

@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from xml.sax.saxutils import escape
 
 from . import about as about_xml
-from . import archives, bundle, events, profile, repost, sibling, steam
+from . import archives, bundle, disclosure, events, profile, repost, sibling, steam
 from .fetch import FetchError, LoginRefused, ManifestFile, ScanError, parse_manifest, select
 from .remote import RemoteError, previous_from_remote
 
@@ -234,7 +234,9 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
                       and prev.get("about_sha1") == about_file.sha1)
         about_big = about_file is not None and about_file.size > about_xml.MAX_BYTES
         fetch = [] if code_same else list(code)
-        if about_file is not None and not about_same and not about_big:
+        # New code may gain identity-send or log-send, whose check reads About.xml's description,
+        # so the file comes with it; it is small and rides the same download.
+        if about_file is not None and not about_big and (not about_same or (code and not code_same)):
             fetch.append(about_file.path)
 
         dest = work / "mod"
@@ -305,11 +307,16 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
             meta["previous"] = prev["hcontent"]
         store.finish(item_id, h, "scanned", cur, code, meta, now)
 
+        told = None
         for kind, keys in evs:
             capability = kind in ("alert", "gain", "new-host", "creator-files")
             detail = {"keys": keys, "samples": profile.samples(findings, keys) if capability else {},
                       "title": title, "subs": row["subs"], "previous": prev["hcontent"] if prev else None,
                       "time_updated": row["time_updated"]}
+            if kind in ("alert", "gain") and disclosure.wanted(keys):
+                if told is None:
+                    told = disclose(cfg, item_id, dest / about_file.path if about_file else None)
+                detail["disclosure"] = told
             if kind in ("alert", "creator-files") and any(k in creator for k in keys):
                 detail["creator_files"] = {k: creator[k] for k in keys if k in creator}
             if kind == "creator-files":
@@ -340,6 +347,23 @@ def process(cfg, store, fetcher, scanner, row, now=None, remote=None, until=None
     msg = check_bundle(cfg, store, row, files, lambda ps: {p: heads[p] for p in ps if p in heads}, now, until,
                        versions=versions, libraries=libraries)
     return f"{line}; bundle: {msg}"
+
+def disclose(cfg, item_id, about_path):
+    """What the mod's Steam description and About.xml description say about collecting or
+    sending data (disclosure.check). A source that cannot be read is None, never an error."""
+    try:
+        # One short try: the check is advice, and a Steam outage must not stall the run.
+        one = lambda url: steam.http_get(url, timeout=15, tries=1)  # noqa: E731
+        text = steam.description(cfg.api_key, item_id, get=one) if cfg.api_key else None
+    except Exception as e:  # noqa: BLE001 - the check is advice; the version's events go out regardless
+        log(cfg, f"{item_id} Steam description not read: {e}")
+        text = None
+    try:
+        about = disclosure.about_description(about_path.read_bytes()) if about_path and about_path.is_file() else None
+    except Exception:  # noqa: BLE001 - an unreadable file is an unread source, as for Steam
+        about = None
+    return disclosure.check(text, about)
+
 
 def fill_about(cfg, store, fetcher, row):
     """Read About.xml for a version finished before rim-sentinel read it: one manifest, one file."""
