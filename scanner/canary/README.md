@@ -20,7 +20,7 @@ Where a bad part of the metadata is in a method, the method starts a shell comma
 the scan must find it there. A tenth, well formed, holds a signature of 4,096 bytes, the deepest
 the scanner decodes, whose last parameter must be read for the call to count as opening a web
 address, so a host whose stack cannot decode it fails the self-test. The run stops with an alert
-unless the canary trips all 30 alert and review classes, finds each script host by call, by type
+unless the canary trips all 32 alert and review classes, finds each script host by call, by type
 reference and in the stand-in SDK, finds the Python runtime inside the zip and inside the app,
 finds the mining strings in the script and in the app's module, reports the PowerShell cmdlet,
 the host named in a string and the Visual Basic process call, and reads each malformed assembly

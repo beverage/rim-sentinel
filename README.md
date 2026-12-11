@@ -37,7 +37,7 @@ A version raises:
 | Event | When |
 |---|---|
 | **alert** | it gains an alert-tier key, or holds one when first seen |
-| **gain** | it gains a review-tier key: network, sending data, native code, loading assemblies from bytes, registry and the rest of the 30 alert and review classes |
+| **gain** | it gains a review-tier key: network, sending data, native code, loading assemblies from bytes, registry and the rest of the 32 alert and review classes |
 | **first-code** | the last version shipped no .dll or .exe and this one does |
 | **new-host**, **new-assembly** | it names a URL host, or ships an assembly name, the last version did not |
 | **repost** | a new item shares a packageId or namespace with an older item by another Steam account |

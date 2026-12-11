@@ -44,7 +44,7 @@ from .store import Store
 
 CANARY_ALERTS = {"bundled-interpreter", "disguised-binary", "exfil-endpoint", "mining", "process", "script-host",
                  "secret-path", "secrets", "unreadable"}
-CANARY_MIN_CLASSES = 30
+CANARY_MIN_CLASSES = 32
 # Script hosts the canary uses: each must be found by call, as a type its stand-in library
 # defines, and as a type the canary references.
 CANARY_ENGINES = {"PowerShell", "IronPython", "IronRuby", "DLR", "JavaScript", "ClearScript", "JScript", "Lua",
@@ -101,6 +101,12 @@ CANARY_AT = {
     # The signature at the bound, decoded to its last parameter: a string, so the call opens a web
     # address and starts no process.
     ("open-url", "Crafted.NearLimit::Call"),
+    # A user name read in one class and sent by another it calls, found at the sending class;
+    # the game log named and sent in one class.
+    ("identity-send", "ModScanCanary.CanarySender"),
+    # A file read and sent in a method of a class that already sent in another method.
+    ("file-upload", "ModScanCanary.NeverCalled::SendFile"),
+    ("log-send", "ModScanCanary.CanaryLogs"),
 }
 CANARY_NOT_AT = {("process", "ModScanCanary.NeverCalled::Help"), ("process", "Crafted.NearLimit::Call")}
 # A poll with no checkpoint starts this many hours back, and every poll also reads the

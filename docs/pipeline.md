@@ -55,7 +55,12 @@ Every step of a run in full. The [README](../README.md#what-a-version-goes-throu
    `native|P/Invoke kernel32` or `url|example.com`, so an ordinary update reads as no change.
    Because network keys are by type, calls that send data out (a request body, an upload, a
    socket send, a mail) also get `network-upload|<type>`, and a method that both reads local
-   files and sends data gets `file-upload|<type>`. A mod that only downloaded with `HttpClient`
+   files and sends data gets `file-upload|<type>`. A class that reads who the player is (user or
+   machine name, device ID, MAC address, Steam ID, name or auth ticket) and sends data gets
+   `identity-send|<what it read>`, and one that reads the game log or saves and sends gets
+   `log-send|game log` or `log-send|saves`; a class counts as reading what it reaches through
+   the assembly's own calls, two calls deep. These are signs to read the class, since a static
+   read cannot follow the value to the send. A mod that only downloaded with `HttpClient`
    and starts posting with it is then a gain. A key class added by a later rule set is not
    counted as gained against a version scanned before it existed.
    A version raises:
@@ -74,7 +79,7 @@ Every step of a run in full. The [README](../README.md#what-a-version-goes-throu
      reads on past the bad part and reports it);
    - **first-code** when the last version shipped no .dll or .exe and this one does;
    - **gain** for review-tier keys the last version lacked (network, sending data, native code,
-     loading assemblies from bytes, registry, and the rest of the 30 alert and review classes);
+     loading assemblies from bytes, registry, and the rest of the 32 alert and review classes);
    - **new-host** and **new-assembly** for URL hosts and assembly names it did not have;
    - **repost** when an item Steam published at most 7 days before this, its first version,
      shares its packageId, or a namespace its assemblies define types in, with an older item by

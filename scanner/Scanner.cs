@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 sealed class Scanner
 {
     public int Files, Assemblies, DistinctAssemblies, UndecodableMethods, KnownCopies;
+    public long ClassSteps;  // spent by every assembly's search for identity-send and log-send, against AssemblyScan.MaxSteps
     readonly Dictionary<string, List<Finding>> cache = new();  // by sha256
     readonly Dictionary<string, string> known;
     public Scanner(Dictionary<string, string> known) { this.known = known; }

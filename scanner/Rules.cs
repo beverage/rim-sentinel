@@ -121,6 +121,48 @@ static class Rules
         if (t == "UnityEngine.Application" && member == "OpenURL") yield return Classes.OpenUrl;
     }
 
+    // Who the player is, as a call can read it: a find on its own is a note (`identity`); read
+    // in the same class as a send it is the shape of data collection (`identity-send`).
+    public static string IdentityKind(string type, string member)
+    {
+        var t = StripGeneric(type);
+        return (t, member) switch
+        {
+            ("System.Environment", "get_UserName" or "get_UserDomainName") => "user name",
+            ("System.Security.Principal.WindowsIdentity", "GetCurrent") => "user name",
+            ("System.Environment", "get_MachineName") => "machine name",
+            ("UnityEngine.SystemInfo", "get_deviceName") => "machine name",
+            ("UnityEngine.SystemInfo", "get_deviceUniqueIdentifier") => "device ID",
+            ("System.Net.NetworkInformation.NetworkInterface", "GetPhysicalAddress") => "MAC address",
+            ("Steamworks.SteamUser", "GetSteamID") => "Steam ID",
+            ("Steamworks.SteamFriends", "GetPersonaName") => "Steam name",
+            // A ticket lets the server it is sent to look up the player's Steam ID.
+            ("Steamworks.SteamUser", "GetAuthSessionTicket" or "GetAuthTicketForWebApi") => "Steam ticket",
+            ("Verse.SteamUtility", "get_SteamPersonaName") => "Steam name",
+            _ => null,
+        };
+    }
+
+    // The player's game log and saves, by call or by a string naming them; read in the same
+    // class as a send they make `log-send`.
+    public static string PersonalFileKind(string type, string member)
+    {
+        var t = StripGeneric(type);
+        return (t, member) switch
+        {
+            ("UnityEngine.Application", "get_consoleLogPath") => "game log",
+            ("Verse.GenFilePaths", "get_SavedGamesFolderPath" or "FilePathForSavedGame" or "get_AllSavedGameFiles") => "saves",
+            _ => null,
+        };
+    }
+    static readonly Regex LogName = new(@"\bPlayer(?:-prev)?\.log\b|\boutput_log\.txt\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex SaveName = new(@"\.rws\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public static string PersonalFileString(string s) =>
+        LogName.IsMatch(s) ? "game log" : SaveName.IsMatch(s) ? "saves" : null;
+
+    public static IEnumerable<string> HostsIn(string s) =>
+        Url.Matches(s).Select(m => m.Groups[1].Value.ToLowerInvariant());
+
     // Calls that send data out: a request body, an upload, a socket send, a mail. Network keys
     // are by type, so without this a mod that downloads with HttpClient and starts posting
     // with it reads as no change. A Stream write on a socket's stream is a call on Stream,

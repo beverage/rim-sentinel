@@ -33,7 +33,9 @@ static class Classes
     public static readonly FindingClass Decrypt = new("decrypt", "review");
     public static readonly FindingClass EmbeddedAssembly = new("embedded-assembly", "review");
     public static readonly FindingClass FileUpload = new("file-upload", "review");
+    public static readonly FindingClass IdentitySend = new("identity-send", "review");  // an identity read and a send in one class
     public static readonly FindingClass HighEntropyResource = new("high-entropy-resource", "review");
+    public static readonly FindingClass LogSend = new("log-send", "review");  // the game log or saves read and a send in one class
     public static readonly FindingClass LoadBytes = new("load-bytes", "review");
     public static readonly FindingClass LoadFile = new("load-file", "review");
     public static readonly FindingClass LongBase64 = new("long-base64", "review");

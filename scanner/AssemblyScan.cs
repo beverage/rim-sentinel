@@ -27,7 +27,25 @@ sealed class AssemblyScan
     // Left by the method-body pass for the passes after it.
     readonly Dictionary<string, string> firstUse = new();  // string literal -> first method loading it
     readonly HashSet<EntityHandle> calledRefs = new();
+    // What each outermost class reads about the player and whether it sends, keyed by the class's
+    // full name. Nested classes count as their outermost one, since the compiler moves lambdas
+    // and async methods into nested classes of their own.
+    readonly Dictionary<string, ClassUse> uses = new();
     int undecodable;
+
+    sealed class ClassUse(string name)
+    {
+        public readonly string Name = name;
+        public readonly SortedDictionary<string, string> Identity = new(), Files = new();  // kind -> first call or string
+        public readonly SortedSet<string> Hosts = new();
+        public readonly HashSet<string> Calls = new();  // other outermost classes of this assembly it calls
+        public string Send;
+    }
+    // Two calls deep finds a payload built by a helper class and posted by another; one more
+    // finds nothing new in the mods the rule was tried on (2026-12-11).
+    const int Hops = 2;
+    const long MaxSteps = 50_000_000;
+    readonly Dictionary<MethodDefinitionHandle, string> outerOf = new();
 
     AssemblyScan(PEReader pe, string sha, Scanner scanner)
     {
@@ -84,6 +102,7 @@ sealed class AssemblyScan
     void MethodBodies()
     {
         Each("methods", md.MethodDefinitions, Method);
+        ClassSends();
         if (undecodable > 0) Add(Classes.Obfuscation, $"IL that does not decode in {undecodable} methods", null, null);
     }
 
@@ -121,6 +140,106 @@ sealed class AssemblyScan
         var (calls, strings, targets) = ReadBody(m);
         foreach (var s in strings) firstUse.TryAdd(s, where);
         Calls(where, calls, strings, targets);
+    }
+
+    // A class that reads who the player is, or their game log or saves, and also sends data out.
+    // A static read cannot follow the value to the send, so this is a sign to read the class,
+    // not proof that it sends what it read.
+    // The read and the send count together when one class reaches both through the assembly's
+    // own calls, at most Hops calls deep, so a payload built in one class and posted by another
+    // is found: that is, when the classes that reach the sender and those that reach the reader
+    // meet. Each kind is reported once per sending class. The search is bounded by MaxSteps over
+    // the whole scan, all assemblies together; an assembly that finds the steps spent is reported
+    // as unreadable rather than left to stall the scan. The most any mod tried needed was 5,434.
+    void ClassSends()
+    {
+        var senders = uses.Where(kv => kv.Value.Send != null).Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var readers = uses.Where(kv => kv.Value.Identity.Count + kv.Value.Files.Count > 0).Select(kv => kv.Key)
+            .OrderBy(k => k, StringComparer.Ordinal).ToList();
+        if (senders.Count == 0 || readers.Count == 0) return;
+
+        var callers = new Dictionary<string, List<string>>();
+        foreach (var (c, u) in uses)
+            foreach (var callee in u.Calls)
+                (callers.TryGetValue(callee, out var l) ? l : callers[callee] = new List<string>()).Add(c);
+        var ancestors = new Dictionary<string, HashSet<string>>();
+        HashSet<string> Reaching(string x)  // the classes that reach x within Hops calls, x included
+        {
+            if (ancestors.TryGetValue(x, out var a)) return a;
+            a = new HashSet<string> { x };
+            var edge = new List<string> { x };
+            for (int hop = 0; hop < Hops && edge.Count > 0 && scanner.ClassSteps <= MaxSteps; hop++)
+            {
+                var next = new List<string>();
+                foreach (var c in edge)
+                    if (callers.TryGetValue(c, out var cs))
+                        foreach (var caller in cs) { scanner.ClassSteps++; if (a.Add(caller)) next.Add(caller); }
+                edge = next;
+            }
+            return ancestors[x] = a;
+        }
+
+        var reported = new HashSet<(FindingClass, string, string)>();  // class, kind, sending class
+        foreach (var s in senders)
+        {
+            var su = uses[s];
+            var mine = Reaching(s);
+            // The sending class's own reads first, so a pair found in one class names it alone.
+            // Every reader visited is a step, so MaxSteps bounds the whole search.
+            var own = su.Identity.Count + su.Files.Count > 0;
+            foreach (var r in own ? readers.Where(k => k != s).Prepend(s) : readers)
+            {
+                if (++scanner.ClassSteps > MaxSteps) break;
+                var ru = uses[r];
+                if (ru.Identity.Keys.All(k => reported.Contains((Classes.IdentitySend, k, s)))
+                    && ru.Files.Keys.All(k => reported.Contains((Classes.LogSend, k, s)))) continue;
+                if (r != s)
+                {
+                    var theirs = Reaching(r);
+                    var (big, small) = mine.Count >= theirs.Count ? (mine, theirs) : (theirs, mine);
+                    scanner.ClassSteps += small.Count;
+                    if (!big.Overlaps(small)) continue;
+                }
+                var at = r == s ? "" : $" in {r}";
+                var hosts = su.Hosts.Concat(ru.Hosts).Distinct().OrderBy(h => h, StringComparer.Ordinal).Take(6).ToList();
+                var context = hosts.Count == 0 ? null : "hosts: " + string.Join(", ", hosts);
+                foreach (var (kind, src) in ru.Identity)
+                    if (reported.Add((Classes.IdentitySend, kind, s))) Add(Classes.IdentitySend, $"{kind}: {src}{at}, sent by {su.Send}", s, context);
+                foreach (var (kind, src) in ru.Files)
+                    if (reported.Add((Classes.LogSend, kind, s))) Add(Classes.LogSend, $"{kind}: {src}{at}, sent by {su.Send}", s, context);
+            }
+            if (scanner.ClassSteps > MaxSteps)
+            {
+                Add(Classes.Unreadable, "calls between classes too many to follow for identity-send and log-send", null,
+                    $"{uses.Count} classes, {senders.Count} sending, {readers.Count} reading; the scan's {MaxSteps:N0} steps are spent");
+                break;
+            }
+        }
+    }
+
+    ClassUse Use(string where)
+    {
+        var outer = where.Split("::")[0].Split('/')[0];
+        if (!uses.TryGetValue(outer, out var u)) uses[outer] = u = new ClassUse(outer);
+        return u;
+    }
+
+    // The outermost class of a method this assembly defines, called or named (ldftn) by a body.
+    string CalleeClass(EntityHandle h)
+    {
+        try
+        {
+            if (h.Kind == HandleKind.MethodSpecification) h = md.GetMethodSpecification((MethodSpecificationHandle)h).Method;
+            if (h.Kind != HandleKind.MethodDefinition) return null;
+            var mh = (MethodDefinitionHandle)h;
+            if (outerOf.TryGetValue(mh, out var known)) return known;
+            string outer = null;  // stays null, and is cached so, for a name that does not decode
+            try { outer = Names.Method(md, mh).Split("::")[0].Split('/')[0]; }
+            catch (Exception e) when (e is not OutOfMemoryException) { }
+            if (outer != null && !uses.ContainsKey(outer)) uses[outer] = new ClassUse(outer);
+            return outerOf[mh] = outer;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { return null; }
     }
 
     // The calls (arg: a string loaded just before a call; at: the call's offset), the string
@@ -189,8 +308,14 @@ sealed class AssemblyScan
         bool shell = Rules.ShellMatch(string.Join(" ", strings)).Success;
         string send = null;   // the first call in this method that sends data out
         bool reads = false;   // whether this method also reads local files
+        foreach (var s in strings)
+        {
+            if (Rules.PersonalFileString(s) is { } fk) Use(where).Files.TryAdd(fk, $"\"{Clip(s, 60)}\"");
+            foreach (var host in Rules.HostsIn(s)) Use(where).Hosts.Add(host);
+        }
         foreach (var (h, arg, at) in calls)
         {
+            if (CalleeClass(h) is { } callee && callee != Use(where).Name) Use(where).Calls.Add(callee);
             (string type, string member, string first)? target;
             EntityHandle refHandle;
             try { target = Resolve(h, out refHandle); }
@@ -219,7 +344,9 @@ sealed class AssemblyScan
                 else Add(c, what, where, context);
             }
             if (Rules.ScriptHost(type) is { } engine) Add(Classes.ScriptHost, $"{engine}: {what}", where, context);
-            if (send == null && Rules.Sends(type, member)) send = what;
+            if (send == null && Rules.Sends(type, member)) { send = what; Use(where).Send ??= what; }
+            if (Rules.IdentityKind(type, member) is { } ik) Use(where).Identity.TryAdd(ik, what);
+            if (Rules.PersonalFileKind(type, member) is { } pk) Use(where).Files.TryAdd(pk, what);
             if (Rules.ReadsLocalFiles(type, member, first)) reads = true;
         }
         // Like the shell check: a file read and a send in one method reads as one upload.
